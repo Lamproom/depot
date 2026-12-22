@@ -1,0 +1,60 @@
+//! `lamproom`: meta-CLI for the Lamproom suite (`doctor`, `status`, `theme`, `setup`).
+
+mod doctor;
+mod proc;
+mod setup;
+mod status;
+mod theme;
+
+use anyhow::{Result, bail};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<i32> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        print_help();
+        return Ok(0);
+    };
+    let rest = &args[1..];
+    match sub {
+        "doctor" => doctor::run(rest),
+        "status" => status::run(rest),
+        "theme" => theme::run(rest),
+        "setup" => setup::run(rest),
+        "-V" | "--version" | "version" => {
+            println!("lamproom {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        "-h" | "--help" | "help" => {
+            print_help();
+            Ok(0)
+        }
+        other => bail!("unknown command '{other}'; run 'lamproom --help'"),
+    }
+}
+
+fn print_help() {
+    println!(
+        "lamproom {} - meta-CLI for the Lamproom suite\n\n\
+         Usage:\n  \
+           lamproom doctor [--json] [--fast] [--app <id>]\n                      \
+                               Run shared suite checks and parallel per-app doctors\n  \
+           lamproom status [--json]\n                      \
+                               Show active theme, bar host, drawers, daemons, and RSS\n  \
+           lamproom theme [<nord|gruvbox|catppuccin|paper|daypress>] [--no-wallpaper] [--json]\n                      \
+                               Print or sync suite palette across bar-anchor, Gantry, and Daypress\n  \
+           lamproom setup [--apply] [--app <id>]\n                      \
+                               Inspect or enable suite user services and print manual steps\n  \
+           lamproom --version  Print version\n",
+        env!("CARGO_PKG_VERSION")
+    );
+}
