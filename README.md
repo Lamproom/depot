@@ -7,7 +7,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lamproom/depot/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/depot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/Lamproom/depot/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/depot?color=88c0d0&label=release" alt="Release"></a>
   <img src="https://img.shields.io/badge/pkg-lamproom--depot--bin-88c0d0" alt="lamproom-depot-bin">
   <img src="https://img.shields.io/badge/status-pre--1.0-ebcb8b" alt="Pre-1.0">

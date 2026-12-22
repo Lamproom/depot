@@ -1,0 +1,7 @@
+name = "depot"
+bins = ["lamproom"]
+build_args = ["--bin", "lamproom"]
+windows_bins = ["lamproom"]
+windows_build_args = ["--bin", "lamproom"]
+windows_archive = "zip"
+notes_file = "docs/releases/{version}.md"
