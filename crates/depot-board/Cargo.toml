@@ -1,0 +1,22 @@
+[package]
+name = "depot-board"
+description = "GTK4 layer-shell theme switcher drawer for the Lamproom suite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "lamproom-board"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+bar-anchor = { workspace = true, features = ["gtk"] }
+gtk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

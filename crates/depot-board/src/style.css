@@ -1,0 +1,89 @@
+/* Lamproom Theme switcher drawer (`lamproom-board`).
+   Per-theme `.pcard-<slug>` colors are appended from `bar_anchor::palette`. */
+
+.panel button {
+  background-image: none;
+  text-shadow: none;
+  box-shadow: none;
+  outline-offset: -2px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header .lamp {
+  color: @ba_accent;
+  font-size: 16px;
+}
+
+.wp-label {
+  font-size: 10px;
+  font-weight: bold;
+  color: @ba_dim;
+}
+
+window.drawer switch {
+  background: @ba_well;
+  border: 1px solid @ba_idle;
+  border-radius: 999px;
+  min-width: 30px;
+  min-height: 16px;
+}
+window.drawer switch > slider {
+  background: @ba_idle;
+  border-color: @ba_idle;
+  box-shadow: none;
+  min-width: 12px;
+  min-height: 12px;
+  margin: 1px;
+}
+window.drawer switch:checked {
+  background: @ba_accent;
+  border-color: @ba_accent;
+}
+window.drawer switch:checked > slider {
+  background: @ba_ink;
+  border-color: @ba_ink;
+}
+
+/* Option B 2x4 self-previewing palette cards */
+.panel button.pcard {
+  border-width: 1.5px;
+  border-style: solid;
+  border-radius: 10px;
+  padding: 7px 8px;
+  transition: border-color 140ms, box-shadow 140ms;
+}
+
+.panel button.pcard.active {
+  border-color: @ba_accent;
+  box-shadow: 0 0 0 1px @ba_accent;
+}
+
+.pc-tile {
+  border-radius: 5px;
+  padding: 4px 6px;
+}
+
+.pc-dot {
+  border-radius: 999px;
+}
+
+.pc-pill {
+  border-radius: 999px;
+}
+
+.pc-key {
+  font-size: 9.5px;
+  font-weight: bold;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.pc-name {
+  font-size: 11px;
+  font-weight: bold;
+}
+
+.pc-mode {
+  font-size: 9px;
+}

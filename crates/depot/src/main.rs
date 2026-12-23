@@ -1,10 +1,13 @@
-//! `lamproom`: meta-CLI for the Lamproom suite (`doctor`, `status`, `theme`, `setup`).
+//! `lamproom`: meta-CLI and bar lamp for the Lamproom suite.
 
+mod bar;
 mod doctor;
+mod prefs;
 mod proc;
 mod setup;
 mod status;
 mod theme;
+mod toggle;
 
 use anyhow::{Result, bail};
 
@@ -26,6 +29,8 @@ fn run(args: &[String]) -> Result<i32> {
     };
     let rest = &args[1..];
     match sub {
+        "bar" => bar::run(rest),
+        "toggle" | "show" | "hide" => toggle::run(sub, rest),
         "doctor" => doctor::run(rest),
         "status" => status::run(rest),
         "theme" => theme::run(rest),
@@ -44,14 +49,18 @@ fn run(args: &[String]) -> Result<i32> {
 
 fn print_help() {
     println!(
-        "lamproom {} - meta-CLI for the Lamproom suite\n\n\
+        "lamproom {} - meta-CLI and theme lamp for the Lamproom suite\n\n\
          Usage:\n  \
+           lamproom bar        Waybar/Gantry JSON stream for the theme lamp\n  \
+           lamproom toggle [--center]\n                      \
+                               Open or close the lamproom-board theme drawer\n  \
            lamproom doctor [--json] [--fast] [--app <id>]\n                      \
                                Run shared suite checks and parallel per-app doctors\n  \
            lamproom status [--json]\n                      \
                                Show active theme, bar host, drawers, daemons, and RSS\n  \
-           lamproom theme [<nord|gruvbox|catppuccin|paper|daypress>] [--no-wallpaper] [--json]\n                      \
-                               Print or sync suite palette across bar-anchor, Gantry, and Daypress\n  \
+           lamproom theme [<name|next|flip|daypress>] [--no-wallpaper] [--json]\n                      \
+                               Print or sync suite palette (nord, gruvbox, catppuccin,\n                      \
+                               tokyo-night, rose-pine, kanagawa, paper, latte)\n  \
            lamproom setup [--apply] [--app <id>]\n                      \
                                Inspect or enable suite user services and print manual steps\n  \
            lamproom --version  Print version\n",

@@ -1,7 +1,7 @@
 name = "depot"
-bins = ["lamproom"]
-build_args = ["--bin", "lamproom"]
+bins = ["lamproom", "lamproom-board"]
+build_args = ["-p", "depot", "-p", "depot-board"]
 windows_bins = ["lamproom"]
-windows_build_args = ["--bin", "lamproom"]
+windows_build_args = ["-p", "depot"]
 windows_archive = "zip"
 notes_file = "docs/releases/{version}.md"

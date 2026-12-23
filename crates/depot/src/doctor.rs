@@ -85,7 +85,11 @@ pub fn run(args: &[String]) -> Result<i32> {
 
     let selected: Vec<&'static AppSpec> = catalog::APPS
         .iter()
-        .filter(|s| filter_app.as_deref().is_none_or(|f| s.id == f))
+        .filter(|s| match filter_app.as_deref() {
+            Some(f) => s.id == f,
+            // Shared checks already cover depot's theme, bar host, and drawers.
+            None => s.id != "depot",
+        })
         .collect();
 
     let timeout = if fast {

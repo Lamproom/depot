@@ -1,0 +1,23 @@
+[package]
+name = "depot"
+description = "Meta-CLI for the Lamproom suite: doctor, status, theme sync, bar lamp, and setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "lamproom"
+path = "src/main.rs"
+
+[dependencies]
+bar-anchor.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

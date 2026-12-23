@@ -1,5 +1,6 @@
-//! `lamproom theme [<nord|gruvbox|catppuccin|paper|daypress>] [--no-wallpaper] [--json]`
+//! `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`
 
+use crate::prefs::ThemePrefs;
 use crate::proc;
 use anyhow::{Context, Result, bail};
 use bar_anchor::palette::{self, ThemeId};
@@ -26,7 +27,7 @@ pub fn run(args: &[String]) -> Result<i32> {
             "--json" => as_json = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: lamproom theme [<nord|gruvbox|catppuccin|paper|daypress>] [--no-wallpaper] [--json]"
+                    "usage: lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]"
                 );
                 return Ok(0);
             }
@@ -61,17 +62,26 @@ pub fn run(args: &[String]) -> Result<i32> {
         return Ok(0);
     };
 
-    let from_daypress = requested.trim().eq_ignore_ascii_case("daypress");
+    let key = requested.trim().to_ascii_lowercase();
+    let from_daypress = key == "daypress";
+    let mut prefs = ThemePrefs::load();
+    let current = palette::active_theme();
     let target = if from_daypress {
         proc::detect_daypress_theme().unwrap_or(ThemeId::Nord)
+    } else if key == "next" {
+        current.next()
+    } else if key == "flip" {
+        prefs.flip_target(current)
     } else {
         ThemeId::parse(&requested).with_context(|| {
             format!(
-                "unknown theme '{requested}' (expected nord, gruvbox, catppuccin, paper, or daypress)"
+                "unknown theme '{requested}' (expected nord, gruvbox, catppuccin, tokyo-night, rose-pine, kanagawa, paper, latte, next, flip, or daypress)"
             )
         })?
     };
 
+    prefs.record(target);
+    let _ = prefs.save();
     let json_path = palette::write_active(target)?;
 
     let gantry_status = if proc::gantry_socket_path().is_some_and(|p| proc::socket_alive(&p))

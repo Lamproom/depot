@@ -1,26 +1,26 @@
-[package]
-name = "depot"
-description = "Meta-CLI for the Lamproom suite: doctor, status, theme sync, and setup"
-version = "0.1.0"
+[workspace]
+resolver = "2"
+members = [
+  "crates/depot",
+  "crates/depot-board",
+]
+
+[workspace.package]
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/Lamproom/depot"
 authors = ["Nathaniel Inman"]
-publish = false
 
-[[bin]]
-name = "lamproom"
-path = "src/main.rs"
-
-[dependencies]
-bar-anchor = { git = "https://github.com/Lamproom/bar-anchor", tag = "v0.5.0" }
+[workspace.dependencies]
+bar-anchor = { git = "https://github.com/Lamproom/bar-anchor", tag = "v0.6.0" }
 anyhow = "1"
+async-channel = "2"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [profile.release]
 lto = "thin"
