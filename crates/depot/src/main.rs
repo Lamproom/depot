@@ -2,6 +2,7 @@
 
 mod bar;
 mod doctor;
+mod drawer_cfg;
 mod prefs;
 mod proc;
 mod setup;
@@ -34,6 +35,8 @@ fn run(args: &[String]) -> Result<i32> {
         "doctor" => doctor::run(rest),
         "status" => status::run(rest),
         "theme" => theme::run(rest),
+        "scale" => drawer_cfg::run_scale(rest),
+        "scrim" => drawer_cfg::run_scrim(rest),
         "setup" => setup::run(rest),
         "-V" | "--version" | "version" => {
             println!("lamproom {}", env!("CARGO_PKG_VERSION"));
@@ -61,6 +64,10 @@ fn print_help() {
            lamproom theme [<name|next|flip|daypress>] [--no-wallpaper] [--json]\n                      \
                                Print or sync suite palette (nord, gruvbox, catppuccin,\n                      \
                                tokyo-night, rose-pine, kanagawa, paper, latte)\n  \
+           lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]\n                      \
+                               Print or set suite drawer font/layout scale and auto-width\n  \
+           lamproom scrim [<off|subtle|strong|next>] [--json]\n                      \
+                               Print or set suite drawer backdrop scrim intensity\n  \
            lamproom setup [--apply] [--app <id>]\n                      \
                                Inspect or enable suite user services and print manual steps\n  \
            lamproom --version  Print version\n",

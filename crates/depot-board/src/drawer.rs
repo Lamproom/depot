@@ -2,6 +2,7 @@
 
 use crate::prefs::ThemePrefs;
 use bar_anchor::Anchor;
+use bar_anchor::config::{Config, Scale, ScrimMode};
 use bar_anchor::drawer::{Close, Drawer, Options, ToggleAction};
 use bar_anchor::keys::{self, Press};
 use bar_anchor::palette::{self, Palette, ThemeId, hex};
@@ -18,10 +19,11 @@ const DRAWER_MAX_HEIGHT: f64 = 0.85;
 const DRAWER_GAP: f64 = 8.0;
 const ICON: &str = "\u{25d0}";
 
-const HINTS: [(&str, &str); 4] = [
-    ("1-8", "pick"),
-    ("d", "dark/light"),
-    ("w", "wallpaper"),
+const HINTS: [(&str, &str); 5] = [
+    ("1-8", "theme"),
+    ("s", "scale"),
+    ("b", "scrim"),
+    ("d", "flip"),
     ("Esc", "close"),
 ];
 
@@ -84,14 +86,42 @@ pub struct Board {
     header: Header,
     wp_switch: gtk::Switch,
     cards: Vec<(ThemeId, gtk::Button)>,
+    scale_btns: Vec<(Scale, gtk::Button)>,
+    scrim_btns: Vec<(ScrimMode, gtk::Button)>,
     prefs: RefCell<ThemePrefs>,
+    cfg: RefCell<Config>,
     syncing_switch: Cell<bool>,
     shooting: Cell<bool>,
+}
+
+fn seg_button(text: &str) -> gtk::Button {
+    let btn = gtk::Button::with_label(text);
+    btn.add_css_class("seg");
+    btn.set_focus_on_click(false);
+    btn.set_hexpand(true);
+    btn
+}
+
+fn seg_row(title: &str) -> (gtk::Box, gtk::Label, gtk::Box) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("seg-row");
+    let lbl = label(title, &["seg-label"]);
+    lbl.set_halign(gtk::Align::Start);
+    lbl.set_valign(gtk::Align::Center);
+    lbl.set_width_chars(6);
+    let group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    group.add_css_class("seg-group");
+    group.set_hexpand(true);
+    group.set_homogeneous(true);
+    row.append(&lbl);
+    row.append(&group);
+    (row, lbl, group)
 }
 
 impl Board {
     pub fn new(app: &gtk::Application, shot: bool) -> Rc<Self> {
         let prefs = ThemePrefs::load();
+        let cfg = Config::load();
 
         let header = Header::new("LAMPROOM");
         header.lamp.set_text(ICON);
@@ -173,6 +203,35 @@ impl Board {
             cards.push((id, btn));
         }
 
+        let drawer_sec = label("DRAWER", &["section"]);
+        drawer_sec.set_halign(gtk::Align::Start);
+
+        let (scale_row, scale_lbl, scale_group) = seg_row("Scale");
+        scale_lbl.set_tooltip_text(Some("Suite drawer font scale and auto-width (key: s)"));
+        let mut scale_btns = Vec::with_capacity(Scale::PRESETS.len());
+        for scale in Scale::PRESETS {
+            let short = match scale {
+                Scale::Default => "Default",
+                Scale::Comfort => "Comfort",
+                Scale::Large => "Large",
+                Scale::Custom(_) => "Custom",
+            };
+            let btn = seg_button(short);
+            btn.set_tooltip_text(Some(&scale.label()));
+            scale_group.append(&btn);
+            scale_btns.push((scale, btn));
+        }
+
+        let (scrim_row, scrim_lbl, scrim_group) = seg_row("Scrim");
+        scrim_lbl.set_tooltip_text(Some("Backdrop scrim intensity behind drawers (key: b)"));
+        let mut scrim_btns = Vec::with_capacity(ScrimMode::ALL.len());
+        for mode in ScrimMode::ALL {
+            let btn = seg_button(mode.label());
+            btn.set_tooltip_text(Some(&format!("Backdrop scrim: {}", mode.label())));
+            scrim_group.append(&btn);
+            scrim_btns.push((mode, btn));
+        }
+
         let footer = Footer::new();
         footer.set_hints(&HINTS);
 
@@ -181,6 +240,9 @@ impl Board {
         panel.append(&header.root);
         panel.append(&sec_row);
         panel.append(&grid);
+        panel.append(&drawer_sec);
+        panel.append(&scale_row);
+        panel.append(&scrim_row);
         panel.append(footer.widget());
 
         let defaults = Options::new("lamproom", "Theme");
@@ -189,7 +251,7 @@ impl Board {
             &panel,
             Options {
                 layer: defaults.layer && !shot,
-                plain_size: (440, 420),
+                plain_size: (440, 510),
                 join_drawers: !shot && std::env::var_os("BAR_ANCHOR_RUNTIME_DIR").is_none(),
                 width: DRAWER_WIDTH,
                 max_height: DRAWER_MAX_HEIGHT,
@@ -204,7 +266,10 @@ impl Board {
             header,
             wp_switch,
             cards,
+            scale_btns,
+            scrim_btns,
             prefs: RefCell::new(prefs),
+            cfg: RefCell::new(cfg),
             syncing_switch: Cell::new(false),
             shooting: Cell::new(shot),
         });
@@ -220,6 +285,26 @@ impl Board {
             btn.connect_clicked(move |_| {
                 if let Some(b) = w.upgrade() {
                     b.apply_theme(id);
+                }
+            });
+        }
+
+        for (scale, btn) in &self.scale_btns {
+            let scale = *scale;
+            let w = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                if let Some(b) = w.upgrade() {
+                    b.apply_scale(scale);
+                }
+            });
+        }
+
+        for (mode, btn) in &self.scrim_btns {
+            let mode = *mode;
+            let w = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                if let Some(b) = w.upgrade() {
+                    b.apply_scrim(mode);
                 }
             });
         }
@@ -257,6 +342,16 @@ impl Board {
                         return glib::Propagation::Stop;
                     }
                 }
+                's' => {
+                    let next = self.cfg.borrow().scale.next();
+                    self.apply_scale(next);
+                    return glib::Propagation::Stop;
+                }
+                'b' => {
+                    let next = self.cfg.borrow().scrim.next();
+                    self.apply_scrim(next);
+                    return glib::Propagation::Stop;
+                }
                 'd' => {
                     let active = palette::active_theme();
                     let next = self.prefs.borrow().flip_target(active);
@@ -274,9 +369,35 @@ impl Board {
         glib::Propagation::Proceed
     }
 
+    fn apply_scale(self: &Rc<Self>, scale: Scale) {
+        let mut cfg = self.cfg.borrow().clone();
+        cfg.scale = scale;
+        self.apply_config(cfg);
+    }
+
+    fn apply_scrim(self: &Rc<Self>, mode: ScrimMode) {
+        let mut cfg = self.cfg.borrow().clone();
+        cfg.scrim = mode;
+        self.apply_config(cfg);
+    }
+
+    fn apply_config(self: &Rc<Self>, cfg: Config) {
+        if !self.shooting.get()
+            && let Err(e) = cfg.apply()
+        {
+            eprintln!("lamproom-board: apply drawer config failed: {e:#}");
+            return;
+        }
+        *self.cfg.borrow_mut() = cfg.clone();
+        let active = palette::active_theme();
+        let wp = self.prefs.borrow().wallpaper_sync;
+        self.render_state(active, wp, &cfg);
+    }
+
     fn apply_theme(self: &Rc<Self>, id: ThemeId) {
         if self.shooting.get() {
-            self.render_state(id, self.prefs.borrow().wallpaper_sync);
+            let cfg = self.cfg.borrow().clone();
+            self.render_state(id, self.prefs.borrow().wallpaper_sync, &cfg);
             return;
         }
         let sync_wp = {
@@ -289,7 +410,8 @@ impl Board {
             eprintln!("lamproom-board: apply theme failed: {e:#}");
             return;
         }
-        self.render_state(id, sync_wp);
+        let cfg = self.cfg.borrow().clone();
+        self.render_state(id, sync_wp, &cfg);
     }
 
     pub fn handle(self: &Rc<Self>, msg: Msg) {
@@ -324,11 +446,13 @@ impl Board {
         let prefs = ThemePrefs::load();
         let wp = prefs.wallpaper_sync;
         *self.prefs.borrow_mut() = prefs;
+        let cfg = Config::load();
+        *self.cfg.borrow_mut() = cfg.clone();
         let active = palette::active_theme();
-        self.render_state(active, wp);
+        self.render_state(active, wp, &cfg);
     }
 
-    fn render_state(&self, active: ThemeId, wp: bool) {
+    fn render_state(&self, active: ThemeId, wp: bool, cfg: &Config) {
         let mode = if active.is_light() { "light" } else { "dark" };
         self.header
             .set_sub(&format!("Suite theme ({})", active.as_str()));
@@ -340,6 +464,20 @@ impl Board {
 
         for (id, btn) in &self.cards {
             if *id == active {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
+        for (scale, btn) in &self.scale_btns {
+            if *scale == cfg.scale {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
+        for (scrim, btn) in &self.scrim_btns {
+            if *scrim == cfg.scrim {
                 btn.add_css_class("active");
             } else {
                 btn.remove_css_class("active");
@@ -370,5 +508,8 @@ mod tests {
         for id in ThemeId::ALL {
             assert!(css.contains(&format!(".pcard-{}", id.as_str())));
         }
+        assert!(css.contains(".seg-group"));
+        assert!(css.contains("window.drawer.scale-comfort"));
+        assert!(css.contains("window.drawer.scale-large"));
     }
 }

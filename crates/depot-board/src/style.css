@@ -87,3 +87,57 @@ window.drawer switch:checked > slider {
 .pc-mode {
   font-size: 9px;
 }
+
+/* Suite drawer controls (scale and backdrop scrim) */
+.seg-row {
+  margin-top: 1px;
+}
+
+.seg-label {
+  font-size: 11px;
+  font-weight: bold;
+  color: @ba_dim;
+}
+
+.seg-group {
+  background: @ba_well;
+  border: 1px solid @ba_border;
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.seg-group button.seg {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: @ba_dim;
+  transition: background-color 140ms, border-color 140ms, color 140ms;
+}
+
+.seg-group button.seg:hover {
+  background: alpha(@ba_fg, 0.06);
+  color: @ba_fg;
+}
+
+.seg-group button.seg.active {
+  background: alpha(@ba_accent, 0.18);
+  border-color: alpha(@ba_accent, 0.55);
+  color: @ba_bright;
+  font-weight: bold;
+}
+
+window.drawer.scale-comfort .pc-key { font-size: 11px; }
+window.drawer.scale-comfort .pc-name { font-size: 12.5px; }
+window.drawer.scale-comfort .pc-mode { font-size: 10.5px; }
+window.drawer.scale-comfort .wp-label { font-size: 11.5px; }
+window.drawer.scale-comfort .seg-label { font-size: 12.5px; }
+window.drawer.scale-comfort .seg-group button.seg { font-size: 12.5px; padding: 4px 10px; }
+
+window.drawer.scale-large .pc-key { font-size: 12px; }
+window.drawer.scale-large .pc-name { font-size: 13.5px; }
+window.drawer.scale-large .pc-mode { font-size: 11.5px; }
+window.drawer.scale-large .wp-label { font-size: 12.5px; }
+window.drawer.scale-large .seg-label { font-size: 13.5px; }
+window.drawer.scale-large .seg-group button.seg { font-size: 13.5px; padding: 5px 11px; }

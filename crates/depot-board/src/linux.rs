@@ -1,8 +1,9 @@
 //! Linux startup for `lamproom-board`: single instance socket, drawer group,
-//! file watches on `theme.json` and `prefs.json`, and clean SIGTERM exit.
+//! file watches on `theme.json`, `config.toml`, and `prefs.json`, and clean SIGTERM exit.
 
 use crate::drawer::{Board, Msg};
 use crate::prefs::ThemePrefs;
+use bar_anchor::config;
 use bar_anchor::control::{self, Claim};
 use bar_anchor::palette;
 use bar_anchor::{Anchor, boot};
@@ -79,10 +80,14 @@ fn runtime_dir() -> PathBuf {
 }
 
 fn watched_files() -> Vec<PathBuf> {
-    [palette::theme_json_path(), ThemePrefs::prefs_path()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        palette::theme_json_path(),
+        config::config_path(),
+        ThemePrefs::prefs_path(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn saved_since(out: &Path, t: SystemTime) -> bool {
