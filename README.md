@@ -23,6 +23,22 @@ Meta-CLI and standalone theme lamp for the [Lamproom](https://github.com/Lamproo
 - `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, and updates Daypress.
 - `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps.
 
+- `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every drawer at once.
+- `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims the screen behind it.
+
+## Config
+
+Every drawer in the suite reads `~/.config/bar-anchor/config.toml` (`BAR_ANCHOR_CONFIG` points elsewhere). `lamproom scale` and `lamproom scrim` write it for you, and open drawers pick a change up at once. An empty or missing file gives these defaults:
+
+```toml
+scale = "default"    # "default" (1.0), "comfort" (1.15), "large" (1.25) or a number from 0.8 to 1.6
+auto_width = true    # widen drawers with the scale (drawers wider than 700 px keep their width)
+scrim = "strong"     # how much an open drawer dims the screen behind it: "off", "subtle" or "strong"
+panel_alpha = 1.0    # drawer opacity, from 0.5 to 1.0
+```
+
+The theme is not a config key: `lamproom theme` writes it to `$XDG_STATE_HOME/lamproom/theme.json` and `palette.css`, and the theme drawer keeps its own choices (wallpaper sync, the last dark and light palettes) in `$XDG_STATE_HOME/lamproom/prefs.json`.
+
 ## Install
 
 On Arch Linux via [Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds#install):
