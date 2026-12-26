@@ -36,15 +36,19 @@ pub fn run(args: &[String]) -> Result<i32> {
     let mut manual_hints: Vec<(&'static str, &'static str)> = Vec::new();
     let mut changed = false;
 
-    for spec in catalog::APPS {
-        if filter_app.as_deref().is_some_and(|f| spec.id != f) {
-            continue;
-        }
-        if proc::find_in_path(spec.binary).is_none() {
-            continue;
-        }
+    let selected: Vec<&'static bar_anchor::catalog::AppSpec> = catalog::APPS
+        .iter()
+        .filter(|spec| filter_app.as_deref().is_none_or(|f| spec.id == f))
+        .filter(|spec| proc::find_in_path(spec.binary).is_some())
+        .collect();
+    let units: Vec<&str> = selected.iter().filter_map(|spec| spec.service).collect();
+    let unit_states = proc::query_user_units(&units);
+
+    for spec in selected {
         if let Some(unit) = spec.service {
-            let (enabled, active) = unit_status(unit);
+            let (enabled, active) = unit_states
+                .get(unit)
+                .map_or((false, false), |s| (s.is_enabled(), s.is_active()));
             let state = match (enabled, active) {
                 (true, true) => "enabled, active",
                 (false, true) => "disabled, active",
@@ -85,24 +89,6 @@ pub fn run(args: &[String]) -> Result<i32> {
         println!("\nrun `lamproom setup --apply` to enable pending user services.");
     }
     Ok(0)
-}
-
-#[cfg(target_os = "linux")]
-fn unit_status(unit: &str) -> (bool, bool) {
-    let enabled = Command::new("systemctl")
-        .args(["--user", "is-enabled", unit])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    let active = Command::new("systemctl")
-        .args(["--user", "is-active", unit])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    (enabled, active)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn unit_status(_unit: &str) -> (bool, bool) {
-    (false, false)
 }
 
 #[cfg(target_os = "linux")]

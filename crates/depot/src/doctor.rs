@@ -126,181 +126,188 @@ pub fn run(args: &[String]) -> Result<i32> {
 }
 
 fn run_shared_checks() -> Vec<Check> {
-    let mut out = Vec::new();
-    let comp = bar_anchor::compositor();
-    out.push(match comp {
-        Some(c) => Check {
-            name: "compositor".into(),
-            level: Level::Ok,
-            detail: c.into(),
-        },
-        None => Check {
-            name: "compositor".into(),
-            level: Level::Warn,
-            detail: "no Wayland compositor IPC detected".into(),
-        },
-    });
-
-    let (gantry, waybar) = proc::bar_hosts_running();
-    out.push(match (gantry, waybar) {
-        (true, false) => Check {
-            name: "bar host".into(),
-            level: Level::Ok,
-            detail: "gantry-bar running".into(),
-        },
-        (false, true) => Check {
-            name: "bar host".into(),
-            level: Level::Ok,
-            detail: "waybar running".into(),
-        },
-        (true, true) => Check {
-            name: "bar host".into(),
-            level: Level::Warn,
-            detail: "both gantry-bar and waybar are running".into(),
-        },
-        (false, false) => Check {
-            name: "bar host".into(),
-            level: Level::Warn,
-            detail: "neither gantry-bar nor waybar is running".into(),
-        },
-    });
-
-    let suite_procs = proc::scan_suite_procs();
-    let stale = proc::find_deleted_exes(&suite_procs);
-    if stale.is_empty() {
-        out.push(Check {
-            name: "binaries".into(),
-            level: Level::Ok,
-            detail: "no running suite process uses a deleted binary".into(),
-        });
-    } else {
-        let items: Vec<String> = stale
-            .iter()
-            .map(|p| format!("{}({})", p.comm, p.pid))
-            .collect();
-        out.push(Check {
-            name: "binaries".into(),
-            level: Level::Warn,
-            detail: format!("stale after upgrade (restart needed): {}", items.join(", ")),
-        });
-    }
-
-    let dups = proc::find_duplicate_bars(&suite_procs);
-    if dups.is_empty() {
-        out.push(Check {
-            name: "bar procs".into(),
-            level: Level::Ok,
-            detail: "no duplicate `<app> bar` processes".into(),
-        });
-    } else {
-        let parts: Vec<String> = dups
-            .iter()
-            .map(|d| {
-                let rss = proc::total_rss_kib(&d.procs) as f64 / 1024.0;
-                format!("{} x{} ({:.1} MiB)", d.app, d.procs.len(), rss)
-            })
-            .collect();
-        out.push(Check {
-            name: "bar procs".into(),
-            level: Level::Warn,
-            detail: format!("duplicate bar streams: {}", parts.join(", ")),
-        });
-    }
-
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let shadows = proc::find_path_shadows(
-            &home.join(".local/bin"),
-            PathBuf::from("/usr/bin").as_path(),
-        );
-        if shadows.is_empty() {
-            out.push(Check {
-                name: "PATH shadow".into(),
+    std::thread::scope(|scope| {
+        let comp_h = scope.spawn(|| match bar_anchor::compositor() {
+            Some(c) => Check {
+                name: "compositor".into(),
                 level: Level::Ok,
-                detail: "no ~/.local/bin binaries shadow /usr/bin".into(),
-            });
-        } else {
-            let names: Vec<&str> = shadows.iter().map(|s| s.binary).collect();
-            out.push(Check {
-                name: "PATH shadow".into(),
-                level: Level::Warn,
-                detail: format!("~/.local/bin shadows /usr/bin: {}", names.join(", ")),
-            });
-        }
-    }
-
-    let theme_id = palette::active_theme();
-    let json_ok = palette::theme_json_path().is_some_and(|p| p.exists());
-    let css_ok = palette::theme_css_path().is_some_and(|p| p.exists());
-    let dp_theme = proc::detect_daypress_theme();
-    if json_ok && css_ok {
-        let detail = match dp_theme {
-            Some(dp) if dp != theme_id => {
-                format!(
-                    "bar-anchor={}, daypress={} (run `lamproom theme {}` to sync)",
-                    theme_id.as_str(),
-                    dp.as_str(),
-                    theme_id.as_str()
-                )
-            }
-            Some(dp) => format!("synced ({})", dp.as_str()),
-            None => format!("active ({})", theme_id.as_str()),
-        };
-        out.push(Check {
-            name: "theme".into(),
-            level: if dp_theme.is_some_and(|d| d != theme_id) {
-                Level::Warn
-            } else {
-                Level::Ok
+                detail: c.into(),
             },
-            detail,
-        });
-    } else {
-        out.push(Check {
-            name: "theme".into(),
-            level: Level::Info,
-            detail: format!(
-                "default ({}); run `lamproom theme nord` to write shared files",
-                theme_id.as_str()
-            ),
-        });
-    }
-
-    if let Some(dir) = proc::drawer_socket_dir()
-        && let Ok(rd) = std::fs::read_dir(&dir)
-    {
-        let mut stale_socks = Vec::new();
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("sock")
-                && !proc::socket_alive(&path)
-                && let Some(name) = path.file_name().and_then(|s| s.to_str())
-            {
-                stale_socks.push(name.to_owned());
-            }
-        }
-        stale_socks.sort();
-        if stale_socks.is_empty() {
-            out.push(Check {
-                name: "drawers".into(),
-                level: Level::Ok,
-                detail: "no stale drawer sockets".into(),
-            });
-        } else {
-            out.push(Check {
-                name: "drawers".into(),
+            None => Check {
+                name: "compositor".into(),
                 level: Level::Warn,
-                detail: format!("stale sockets: {}", stale_socks.join(", ")),
-            });
-        }
-    }
+                detail: "no Wayland compositor IPC detected".into(),
+            },
+        });
 
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(out_cmd) = Command::new("systemctl")
-            .args(["--user", "--failed", "--no-legend", "--plain"])
-            .output()
-            && out_cmd.status.success()
-        {
+        let proc_h = scope.spawn(|| {
+            let snap = proc::scan_snapshot();
+            let mut checks = Vec::with_capacity(3);
+            checks.push(match (snap.gantry_running, snap.waybar_running) {
+                (true, false) => Check {
+                    name: "bar host".into(),
+                    level: Level::Ok,
+                    detail: "gantry-bar running".into(),
+                },
+                (false, true) => Check {
+                    name: "bar host".into(),
+                    level: Level::Ok,
+                    detail: "waybar running".into(),
+                },
+                (true, true) => Check {
+                    name: "bar host".into(),
+                    level: Level::Warn,
+                    detail: "both gantry-bar and waybar are running".into(),
+                },
+                (false, false) => Check {
+                    name: "bar host".into(),
+                    level: Level::Warn,
+                    detail: "neither gantry-bar nor waybar is running".into(),
+                },
+            });
+
+            let stale = proc::find_deleted_exes(&snap.suite_procs);
+            if stale.is_empty() {
+                checks.push(Check {
+                    name: "binaries".into(),
+                    level: Level::Ok,
+                    detail: "no running suite process uses a deleted binary".into(),
+                });
+            } else {
+                let items: Vec<String> = stale
+                    .iter()
+                    .map(|p| format!("{}({})", p.comm, p.pid))
+                    .collect();
+                checks.push(Check {
+                    name: "binaries".into(),
+                    level: Level::Warn,
+                    detail: format!("stale after upgrade (restart needed): {}", items.join(", ")),
+                });
+            }
+
+            let dups = proc::find_duplicate_bars(&snap.suite_procs);
+            if dups.is_empty() {
+                checks.push(Check {
+                    name: "bar procs".into(),
+                    level: Level::Ok,
+                    detail: "no duplicate `<app> bar` processes".into(),
+                });
+            } else {
+                let parts: Vec<String> = dups
+                    .iter()
+                    .map(|d| {
+                        let rss = proc::total_rss_kib(&d.procs) as f64 / 1024.0;
+                        format!("{} x{} ({:.1} MiB)", d.app, d.procs.len(), rss)
+                    })
+                    .collect();
+                checks.push(Check {
+                    name: "bar procs".into(),
+                    level: Level::Warn,
+                    detail: format!("duplicate bar streams: {}", parts.join(", ")),
+                });
+            }
+            checks
+        });
+
+        let shadow_h = scope.spawn(|| {
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            let shadows = proc::find_path_shadows(
+                &home.join(".local/bin"),
+                PathBuf::from("/usr/bin").as_path(),
+            );
+            Some(if shadows.is_empty() {
+                Check {
+                    name: "PATH shadow".into(),
+                    level: Level::Ok,
+                    detail: "no ~/.local/bin binaries shadow /usr/bin".into(),
+                }
+            } else {
+                let names: Vec<&str> = shadows.iter().map(|s| s.binary).collect();
+                Check {
+                    name: "PATH shadow".into(),
+                    level: Level::Warn,
+                    detail: format!("~/.local/bin shadows /usr/bin: {}", names.join(", ")),
+                }
+            })
+        });
+
+        let theme_h = scope.spawn(|| {
+            let theme_id = palette::active_theme();
+            let json_ok = palette::theme_json_path().is_some_and(|p| p.exists());
+            let css_ok = palette::theme_css_path().is_some_and(|p| p.exists());
+            let dp_theme = proc::detect_daypress_theme();
+            if json_ok && css_ok {
+                let detail = match dp_theme {
+                    Some(dp) if dp != theme_id => {
+                        format!(
+                            "bar-anchor={}, daypress={} (run `lamproom theme {}` to sync)",
+                            theme_id.as_str(),
+                            dp.as_str(),
+                            theme_id.as_str()
+                        )
+                    }
+                    Some(dp) => format!("synced ({})", dp.as_str()),
+                    None => format!("active ({})", theme_id.as_str()),
+                };
+                Check {
+                    name: "theme".into(),
+                    level: if dp_theme.is_some_and(|d| d != theme_id) {
+                        Level::Warn
+                    } else {
+                        Level::Ok
+                    },
+                    detail,
+                }
+            } else {
+                Check {
+                    name: "theme".into(),
+                    level: Level::Info,
+                    detail: format!(
+                        "default ({}); run `lamproom theme nord` to write shared files",
+                        theme_id.as_str()
+                    ),
+                }
+            }
+        });
+
+        let drawers_h = scope.spawn(|| {
+            let dir = proc::drawer_socket_dir()?;
+            let rd = std::fs::read_dir(&dir).ok()?;
+            let mut stale_socks = Vec::new();
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("sock")
+                    && !proc::socket_alive(&path)
+                    && let Some(name) = path.file_name().and_then(|s| s.to_str())
+                {
+                    stale_socks.push(name.to_owned());
+                }
+            }
+            stale_socks.sort();
+            Some(if stale_socks.is_empty() {
+                Check {
+                    name: "drawers".into(),
+                    level: Level::Ok,
+                    detail: "no stale drawer sockets".into(),
+                }
+            } else {
+                Check {
+                    name: "drawers".into(),
+                    level: Level::Warn,
+                    detail: format!("stale sockets: {}", stale_socks.join(", ")),
+                }
+            })
+        });
+
+        #[cfg(target_os = "linux")]
+        let systemd_h = scope.spawn(|| {
+            let out_cmd = Command::new("systemctl")
+                .args(["--user", "--failed", "--no-legend", "--plain"])
+                .output()
+                .ok()?;
+            if !out_cmd.status.success() {
+                return None;
+            }
             let failed_units: Vec<String> = String::from_utf8_lossy(&out_cmd.stdout)
                 .lines()
                 .filter_map(|line| {
@@ -311,23 +318,37 @@ fn run_shared_checks() -> Vec<Check> {
                         .then(|| unit.to_owned())
                 })
                 .collect();
-            if failed_units.is_empty() {
-                out.push(Check {
+            Some(if failed_units.is_empty() {
+                Check {
                     name: "systemd".into(),
                     level: Level::Ok,
                     detail: "no failed suite user units".into(),
-                });
+                }
             } else {
-                out.push(Check {
+                Check {
                     name: "systemd".into(),
                     level: Level::Fail,
                     detail: format!("failed user units: {}", failed_units.join(", ")),
-                });
-            }
-        }
-    }
+                }
+            })
+        });
 
-    out
+        let mut out = Vec::with_capacity(8);
+        out.push(comp_h.join().expect("compositor check panicked"));
+        out.extend(proc_h.join().expect("proc check panicked"));
+        if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
+            out.push(c);
+        }
+        out.push(theme_h.join().expect("theme check panicked"));
+        if let Some(c) = drawers_h.join().expect("drawers check panicked") {
+            out.push(c);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(c) = systemd_h.join().expect("systemd check panicked") {
+            out.push(c);
+        }
+        out
+    })
 }
 
 fn check_app(spec: &'static AppSpec, fast: bool, timeout: Duration) -> AppCheck {
@@ -451,6 +472,18 @@ fn summarize_output(output: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    mut stream: R,
+    is_stderr: bool,
+    tx: std::sync::mpsc::Sender<(bool, String)>,
+) {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stream.read_to_end(&mut buf);
+        let _ = tx.send((is_stderr, String::from_utf8_lossy(&buf).into_owned()));
+    });
+}
+
 fn run_with_timeout(cmd: &[&str], timeout: Duration) -> Result<(i32, String), String> {
     let Some((prog, args)) = cmd.split_first() else {
         return Err("empty command".into());
@@ -462,17 +495,36 @@ fn run_with_timeout(cmd: &[&str], timeout: Duration) -> Result<(i32, String), St
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn {prog}: {e}"))?;
+
+    // Drain stdout and stderr concurrently so large output on either pipe never deadlocks try_wait.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut expected = 0usize;
+    if let Some(out) = child.stdout.take() {
+        spawn_pipe_reader(out, false, tx.clone());
+        expected += 1;
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_pipe_reader(err, true, tx);
+        expected += 1;
+    } else {
+        drop(tx);
+    }
+
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let mut stdout = String::new();
                 let mut stderr = String::new();
-                if let Some(mut s) = child.stdout.take() {
-                    let _ = s.read_to_string(&mut stdout);
-                }
-                if let Some(mut s) = child.stderr.take() {
-                    let _ = s.read_to_string(&mut stderr);
+                for _ in 0..expected {
+                    let wait = deadline
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(50));
+                    match rx.recv_timeout(wait) {
+                        Ok((false, s)) => stdout = s,
+                        Ok((true, s)) => stderr = s,
+                        Err(_) => break,
+                    }
                 }
                 let combined = if stderr.trim().is_empty() {
                     stdout
@@ -569,5 +621,28 @@ mod tests {
     fn summarizes_failures_first() {
         let out = "ok config\nwarn cache stale\nfail daemon stopped\n";
         assert_eq!(summarize_output(out, "ok"), "fail daemon stopped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_drains_large_concurrent_stdout_and_stderr() {
+        // 256 KiB exceeds the 64 KiB pipe buffer, so sequential reading deadlocks until timeout.
+        let script = "s=0123456789abcdef; i=0; while [ $i -lt 14 ]; do s=\"$s$s\"; i=$((i+1)); done; \
+                      printf '%s' \"$s\" >&2; printf '%s' \"$s\"";
+        let t0 = Instant::now();
+        let (rc, combined) =
+            run_with_timeout(&["sh", "-c", script], Duration::from_secs(3)).unwrap();
+        assert_eq!(rc, 0);
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        // 262144 bytes stdout + '\n' + 262144 bytes stderr.
+        assert_eq!(combined.len(), 262_144 * 2 + 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_timeout_kills_slow_process() {
+        let err =
+            run_with_timeout(&["sh", "-c", "sleep 5"], Duration::from_millis(120)).unwrap_err();
+        assert!(err.contains("timed out"));
     }
 }

@@ -10,13 +10,18 @@ use bar_anchor::widgets::{Footer, Header, Status, label};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const DRAWER_WIDTH: f64 = 392.0;
 const DRAWER_MAX_HEIGHT: f64 = 0.85;
 const DRAWER_GAP: f64 = 8.0;
+const DAYPRESS_DEBOUNCE: Duration = Duration::from_millis(300);
 const ICON: &str = "\u{25d0}";
 
 const HINTS: [(&str, &str); 5] = [
@@ -92,6 +97,14 @@ pub struct Board {
     cfg: RefCell<Config>,
     syncing_switch: Cell<bool>,
     shooting: Cell<bool>,
+    daypress_timer: RefCell<Option<glib::SourceId>>,
+    daypress_pending: Rc<Cell<bool>>,
+}
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        self.cancel_daypress();
+    }
 }
 
 fn seg_button(text: &str) -> gtk::Button {
@@ -272,6 +285,8 @@ impl Board {
             cfg: RefCell::new(cfg),
             syncing_switch: Cell::new(false),
             shooting: Cell::new(shot),
+            daypress_timer: RefCell::new(None),
+            daypress_pending: Rc::new(Cell::new(false)),
         });
         board.connect();
         board.refresh();
@@ -317,6 +332,9 @@ impl Board {
                 let mut prefs = b.prefs.borrow_mut();
                 prefs.wallpaper_sync = active;
                 let _ = prefs.save();
+                if !active {
+                    b.cancel_daypress();
+                }
             }
             glib::Propagation::Proceed
         });
@@ -406,12 +424,49 @@ impl Board {
             let _ = prefs.save();
             prefs.wallpaper_sync
         };
-        if let Err(e) = palette::apply_suite(id, sync_wp) {
+        if let Err(e) = palette::write_active(id) {
             eprintln!("lamproom-board: apply theme failed: {e:#}");
             return;
         }
+        if sync_wp && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none() {
+            self.schedule_daypress(id);
+        } else {
+            self.cancel_daypress();
+        }
         let cfg = self.cfg.borrow().clone();
         self.render_state(id, sync_wp, &cfg);
+    }
+
+    fn cancel_daypress(&self) {
+        if let Some(src) = self.daypress_timer.borrow_mut().take() {
+            src.remove();
+        }
+        self.daypress_pending.set(false);
+    }
+
+    fn schedule_daypress(self: &Rc<Self>, id: ThemeId) {
+        self.cancel_daypress();
+        self.daypress_pending.set(true);
+        let w = Rc::downgrade(self);
+        let src = glib::timeout_add_local_once(DAYPRESS_DEBOUNCE, move || {
+            if let Some(b) = w.upgrade() {
+                // Already firing; clear handle without calling remove().
+                b.daypress_timer.borrow_mut().take();
+                b.daypress_pending.set(false);
+                spawn_daypress_theme(id);
+            }
+        });
+        *self.daypress_timer.borrow_mut() = Some(src);
+    }
+
+    pub fn open_flag(&self) -> Arc<AtomicBool> {
+        self.drawer.open_flag()
+    }
+
+    pub fn enable_idle_exit(&self, app: &gtk::Application, timeout: Duration) {
+        let pending = self.daypress_pending.clone();
+        self.drawer
+            .enable_idle_exit(app, timeout, move || !pending.get());
     }
 
     pub fn handle(self: &Rc<Self>, msg: Msg) {
@@ -427,7 +482,11 @@ impl Board {
                 "hide" => self.hide(Close::Asked),
                 _ => self.open(anchor),
             },
-            Msg::Refresh => self.refresh(),
+            Msg::Refresh => {
+                if self.drawer.is_open() {
+                    self.refresh();
+                }
+            }
         }
     }
 
@@ -495,6 +554,20 @@ impl Board {
             b.refresh();
         });
         self.drawer.shoot(out, Duration::from_millis(250), app);
+    }
+}
+
+fn spawn_daypress_theme(id: ThemeId) {
+    let mut cmd = Command::new("daypress");
+    cmd.args(["theme", id.daypress_name()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }
 

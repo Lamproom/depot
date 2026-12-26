@@ -8,12 +8,45 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcEntry {
     pub pid: u32,
-    pub ppid: u32,
     pub rss_kib: u64,
     pub comm: String,
     pub args: Vec<String>,
-    pub exe: Option<String>,
     pub deleted_exe: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProcSnapshot {
+    pub suite_procs: Vec<ProcEntry>,
+    pub gantry_running: bool,
+    pub waybar_running: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitState {
+    pub id: String,
+    pub active_state: Option<String>,
+    pub unit_file_state: Option<String>,
+}
+
+impl UnitState {
+    pub fn is_enabled(&self) -> bool {
+        matches!(
+            self.unit_file_state.as_deref(),
+            Some(
+                "enabled"
+                    | "enabled-runtime"
+                    | "alias"
+                    | "static"
+                    | "indirect"
+                    | "generated"
+                    | "transient"
+            )
+        )
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active_state.as_deref() == Some("active")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,32 +136,28 @@ pub fn find_path_shadows(local_bin: &Path, usr_bin: &Path) -> Vec<PathShadow> {
     out
 }
 
-/// All running suite-related processes matching any Lamproom binary or board binary.
-pub fn scan_suite_procs() -> Vec<ProcEntry> {
-    let all = list_procs();
-    filter_suite_procs(&all)
-}
-
-pub fn filter_suite_procs(all: &[ProcEntry]) -> Vec<ProcEntry> {
-    all.iter().filter(|p| is_suite_proc(p)).cloned().collect()
+fn program_name_from_args(args: &[String]) -> Option<&str> {
+    let first = args.first()?;
+    Path::new(first).file_name().and_then(|s| s.to_str())
 }
 
 fn proc_program_name(p: &ProcEntry) -> Option<&str> {
-    if let Some(first) = p.args.first()
-        && let Some(name) = Path::new(first).file_name().and_then(|s| s.to_str())
-    {
+    if let Some(name) = program_name_from_args(&p.args) {
         return Some(name);
     }
     (!p.comm.is_empty()).then_some(p.comm.as_str())
 }
 
-pub fn is_suite_proc(p: &ProcEntry) -> bool {
-    let Some(name) = proc_program_name(p) else {
-        return false;
-    };
+#[cfg(any(target_os = "linux", test))]
+pub fn is_suite_name(name: &str) -> bool {
     catalog::APPS
         .iter()
         .any(|s| s.binary == name || s.board_binary == Some(name))
+}
+
+#[cfg(test)]
+pub fn is_suite_proc(p: &ProcEntry) -> bool {
+    proc_program_name(p).is_some_and(is_suite_name)
 }
 
 /// Returns suite processes whose executable was replaced/unlinked since start (`(deleted)`).
@@ -212,23 +241,25 @@ pub fn total_rss_kib(procs: &[ProcEntry]) -> u64 {
     seen.values().sum()
 }
 
-/// Inspects whether `gantry-bar` and/or `waybar` are running.
-pub fn bar_hosts_running() -> (bool, bool) {
-    let all = list_procs();
-    let gantry = all
-        .iter()
-        .any(|p| proc_program_name(p) == Some("gantry-bar"));
-    let waybar = all.iter().any(|p| proc_program_name(p) == Some("waybar"));
-    (gantry, waybar)
+/// Collects suite processes and running bar hosts in a single `/proc` pass.
+#[cfg(target_os = "linux")]
+pub fn scan_snapshot() -> ProcSnapshot {
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+    scan_proc_dir(Path::new("/proc"), page_size)
 }
 
-#[cfg(target_os = "linux")]
-pub fn list_procs() -> Vec<ProcEntry> {
-    let Ok(rd) = std::fs::read_dir("/proc") else {
-        return Vec::new();
+#[cfg(not(target_os = "linux"))]
+pub fn scan_snapshot() -> ProcSnapshot {
+    ProcSnapshot::default()
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn scan_proc_dir(proc_root: &Path, page_size: u64) -> ProcSnapshot {
+    let Ok(rd) = std::fs::read_dir(proc_root) else {
+        return ProcSnapshot::default();
     };
-    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
-    let mut out = Vec::new();
+    let kib_per_page = (page_size / 1024).max(1);
+    let mut snap = ProcSnapshot::default();
     for entry in rd.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -248,45 +279,134 @@ pub fn list_procs() -> Vec<ProcEntry> {
         if args.is_empty() {
             continue;
         }
-        let comm = std::fs::read_to_string(dir.join("comm"))
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default();
-        let ppid = std::fs::read_to_string(dir.join("stat"))
-            .ok()
-            .and_then(|s| parse_stat_ppid(&s))
-            .unwrap_or(0);
+        let mut comm_loaded: Option<String> = None;
+        let prog = match program_name_from_args(&args) {
+            Some(n) => Some(n),
+            None => {
+                let c = std::fs::read_to_string(dir.join("comm"))
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default();
+                comm_loaded = Some(c);
+                comm_loaded.as_deref().filter(|s| !s.is_empty())
+            }
+        };
+        let Some(prog) = prog else {
+            continue;
+        };
+        if prog == "gantry-bar" {
+            snap.gantry_running = true;
+        } else if prog == "waybar" {
+            snap.waybar_running = true;
+        }
+        if !is_suite_name(prog) {
+            continue;
+        }
+        let comm = comm_loaded.unwrap_or_else(|| {
+            std::fs::read_to_string(dir.join("comm"))
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default()
+        });
         let rss_kib = std::fs::read_to_string(dir.join("statm"))
             .ok()
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .map(|pages| pages * (page_size / 1024))
+            .map(|pages| pages * kib_per_page)
             .unwrap_or(0);
-        let exe = std::fs::read_link(dir.join("exe"))
+        let deleted_exe = std::fs::read_link(dir.join("exe"))
             .ok()
-            .map(|p| p.to_string_lossy().into_owned());
-        let deleted_exe = exe.as_deref().is_some_and(|s| s.ends_with(" (deleted)"));
-        out.push(ProcEntry {
+            .is_some_and(|p| p.to_string_lossy().ends_with(" (deleted)"));
+        snap.suite_procs.push(ProcEntry {
             pid,
-            ppid,
             rss_kib,
             comm,
             args,
-            exe,
             deleted_exe,
         });
+    }
+    snap
+}
+
+/// Queries systemd user units in one batched `systemctl --user show` invocation.
+#[cfg(target_os = "linux")]
+pub fn query_user_units(units: &[&str]) -> HashMap<String, UnitState> {
+    let unique = dedup_units(units);
+    if unique.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(out) = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "--property=Id,ActiveState,UnitFileState",
+            "--no-pager",
+        ])
+        .args(&unique)
+        .output()
+    else {
+        return HashMap::new();
+    };
+    if !out.status.success() {
+        return HashMap::new();
+    }
+    parse_systemctl_show(&String::from_utf8_lossy(&out.stdout), &unique)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn query_user_units(_units: &[&str]) -> HashMap<String, UnitState> {
+    HashMap::new()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn dedup_units<'a>(units: &[&'a str]) -> Vec<&'a str> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for &unit in units {
+        if seen.insert(unit) {
+            out.push(unit);
+        }
     }
     out
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn list_procs() -> Vec<ProcEntry> {
-    Vec::new()
-}
-
 #[cfg(any(target_os = "linux", test))]
-fn parse_stat_ppid(stat: &str) -> Option<u32> {
-    let close = stat.rfind(')')?;
-    let rest = stat.get(close + 2..)?;
-    rest.split_whitespace().nth(1)?.parse().ok()
+pub fn parse_systemctl_show(output: &str, requested: &[&str]) -> HashMap<String, UnitState> {
+    let mut stanzas = Vec::new();
+    let mut current: Option<UnitState> = None;
+
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            if let Some(st) = current.take() {
+                stanzas.push(st);
+            }
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let st = current.get_or_insert_with(UnitState::default);
+        match key {
+            "Id" => st.id = val.to_owned(),
+            "ActiveState" if !val.is_empty() => st.active_state = Some(val.to_owned()),
+            "UnitFileState" if !val.is_empty() => st.unit_file_state = Some(val.to_owned()),
+            _ => {}
+        }
+    }
+    if let Some(st) = current {
+        stanzas.push(st);
+    }
+
+    let mut map = HashMap::new();
+    if stanzas.len() == requested.len() {
+        for (&req, st) in requested.iter().zip(stanzas) {
+            map.insert(req.to_owned(), st);
+        }
+    } else {
+        for st in stanzas {
+            if !st.id.is_empty() {
+                map.insert(st.id.clone(), st);
+            }
+        }
+    }
+    map
 }
 
 #[cfg(unix)]
@@ -375,10 +495,9 @@ pub fn detect_daypress_theme_in(
 mod tests {
     use super::*;
 
-    fn mk_proc(pid: u32, ppid: u32, args: &[&str], deleted_exe: bool) -> ProcEntry {
+    fn mk_proc(pid: u32, args: &[&str], deleted_exe: bool) -> ProcEntry {
         ProcEntry {
             pid,
-            ppid,
             rss_kib: 4096,
             comm: args
                 .first()
@@ -386,22 +505,121 @@ mod tests {
                 .unwrap_or("")
                 .to_owned(),
             args: args.iter().map(|s| (*s).to_owned()).collect(),
-            exe: Some("/usr/bin/test".into()),
             deleted_exe,
         }
     }
 
     #[test]
-    fn parses_proc_stat_ppid_with_spaces_in_comm() {
-        assert_eq!(parse_stat_ppid("1234 (my proc) S 999 1234"), Some(999));
+    fn scans_proc_dir_single_pass_and_filters_suite() {
+        let dir = std::env::temp_dir().join(format!("depot-proc-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let p_rh = dir.join("100");
+        std::fs::create_dir_all(&p_rh).unwrap();
+        std::fs::write(p_rh.join("cmdline"), b"/usr/bin/rh\0bar\0").unwrap();
+        std::fs::write(p_rh.join("comm"), "rh\n").unwrap();
+        std::fs::write(p_rh.join("statm"), "100 50 10 0 0 0 0\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/usr/bin/rh (deleted)", p_rh.join("exe")).unwrap();
+
+        let p_gantry = dir.join("101");
+        std::fs::create_dir_all(&p_gantry).unwrap();
+        std::fs::write(p_gantry.join("cmdline"), b"/usr/bin/gantry-bar\0").unwrap();
+        std::fs::write(p_gantry.join("comm"), "gantry-bar\n").unwrap();
+        std::fs::write(p_gantry.join("statm"), "200 75 10 0 0 0 0\n").unwrap();
+
+        let p_waybar = dir.join("102");
+        std::fs::create_dir_all(&p_waybar).unwrap();
+        std::fs::write(p_waybar.join("cmdline"), b"/usr/bin/waybar\0").unwrap();
+
+        let p_other = dir.join("103");
+        std::fs::create_dir_all(&p_other).unwrap();
+        std::fs::write(p_other.join("cmdline"), b"/usr/bin/unrelated\0").unwrap();
+        std::fs::write(p_other.join("statm"), "999 999\n").unwrap();
+
+        let p_non_pid = dir.join("self");
+        std::fs::create_dir_all(&p_non_pid).unwrap();
+
+        let snap = scan_proc_dir(&dir, 4096);
+        assert!(snap.gantry_running);
+        assert!(snap.waybar_running);
+        assert_eq!(snap.suite_procs.len(), 2);
+
+        let rh = snap.suite_procs.iter().find(|p| p.pid == 100).unwrap();
+        assert_eq!(rh.rss_kib, 200);
+        assert!(is_suite_proc(rh));
+        #[cfg(unix)]
+        assert!(rh.deleted_exe);
+
+        let gantry = snap.suite_procs.iter().find(|p| p.pid == 101).unwrap();
+        assert_eq!(gantry.rss_kib, 300);
+        assert!(!gantry.deleted_exe);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_batched_systemctl_show_output() {
+        let req = dedup_units(&[
+            "switchyard.service",
+            "alias-unit.service",
+            "switchyard.service",
+            "missing.service",
+        ]);
+        assert_eq!(
+            req,
+            vec![
+                "switchyard.service",
+                "alias-unit.service",
+                "missing.service"
+            ]
+        );
+
+        let sample = "\
+Id=switchyard.service
+ActiveState=active
+UnitFileState=enabled
+
+Id=canonical.service
+ActiveState=inactive
+UnitFileState=disabled
+
+Id=missing.service
+ActiveState=inactive
+UnitFileState=
+";
+        let map = parse_systemctl_show(sample, &req);
+        assert_eq!(map.len(), 3);
+        let sw = map.get("switchyard.service").unwrap();
+        assert!(sw.is_enabled());
+        assert!(sw.is_active());
+
+        // Matched by position so alias names resolve even when Id differs.
+        let alias = map.get("alias-unit.service").unwrap();
+        assert_eq!(alias.id, "canonical.service");
+        assert!(!alias.is_enabled());
+        assert!(!alias.is_active());
+
+        let missing = map.get("missing.service").unwrap();
+        assert_eq!(missing.active_state.as_deref(), Some("inactive"));
+        assert_eq!(missing.unit_file_state, None);
+        assert!(!missing.is_enabled());
+
+        // Fallback to Id lookup when stanza count differs from request list.
+        let partial = "Id=switchyard.service\nActiveState=failed\nUnitFileState=static\n";
+        let fallback = parse_systemctl_show(partial, &req);
+        let sw_fb = fallback.get("switchyard.service").unwrap();
+        assert_eq!(sw_fb.active_state.as_deref(), Some("failed"));
+        assert!(sw_fb.is_enabled());
+        assert!(!sw_fb.is_active());
     }
 
     #[test]
     fn detects_duplicate_bars_and_deleted_exes() {
         let procs = vec![
-            mk_proc(10, 1, &["/usr/bin/broker", "bar"], false),
-            mk_proc(20, 2, &["/usr/bin/broker", "bar"], true),
-            mk_proc(30, 1, &["/usr/bin/rh", "bar"], false),
+            mk_proc(10, &["/usr/bin/broker", "bar"], false),
+            mk_proc(20, &["/usr/bin/broker", "bar"], true),
+            mk_proc(30, &["/usr/bin/rh", "bar"], false),
         ];
         let dups = find_duplicate_bars(&procs);
         assert_eq!(dups.len(), 1);

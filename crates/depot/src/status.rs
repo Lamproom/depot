@@ -52,8 +52,9 @@ pub fn run(args: &[String]) -> Result<i32> {
         }
     }
 
-    let procs = proc::scan_suite_procs();
-    let (gantry_up, waybar_up) = proc::bar_hosts_running();
+    let snap = proc::scan_snapshot();
+    let procs = snap.suite_procs;
+    let (gantry_up, waybar_up) = (snap.gantry_running, snap.waybar_running);
     let bar_host = match (gantry_up, waybar_up) {
         (true, false) => "gantry",
         (false, true) => "waybar",
@@ -91,10 +92,19 @@ pub fn run(args: &[String]) -> Result<i32> {
         })
         .collect();
 
-    let daemons: Vec<DaemonStatus> = proc::find_daemons(&procs)
+    let daemon_entries = proc::find_daemons(&procs);
+    let daemon_units: Vec<&str> = daemon_entries
+        .iter()
+        .filter_map(|(spec, _)| spec.service)
+        .collect();
+    let unit_states = proc::query_user_units(&daemon_units);
+    let daemons: Vec<DaemonStatus> = daemon_entries
         .into_iter()
         .map(|(spec, p)| {
-            let unit_state = spec.service.and_then(systemctl_state);
+            let unit_state = spec
+                .service
+                .and_then(|u| unit_states.get(u))
+                .and_then(|s| s.active_state.clone());
             DaemonStatus {
                 id: spec.id.into(),
                 pid: p.pid,
@@ -209,19 +219,4 @@ fn count_installed() -> usize {
         .iter()
         .filter(|s| proc::find_in_path(s.binary).is_some())
         .count()
-}
-
-#[cfg(target_os = "linux")]
-fn systemctl_state(unit: &str) -> Option<String> {
-    let out = Command::new("systemctl")
-        .args(["--user", "is-active", unit])
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!s.is_empty()).then_some(s)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn systemctl_state(_unit: &str) -> Option<String> {
-    None
 }

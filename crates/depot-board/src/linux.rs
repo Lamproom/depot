@@ -11,7 +11,9 @@ use gtk::prelude::*;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+const IDLE_EXIT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Deserialize)]
 struct ControlMsg {
@@ -141,8 +143,13 @@ pub fn run() -> i32 {
             return;
         }
 
+        board.enable_idle_exit(app, IDLE_EXIT_TIMEOUT);
         let drawers = (!is_isolated())
-            .then(|| boot::join_drawers("lamproom", &tx, || Msg::OtherDrawerOpened))
+            .then(|| {
+                boot::join_drawers_when("lamproom", board.open_flag(), &tx, || {
+                    Msg::OtherDrawerOpened
+                })
+            })
             .flatten();
         if let Some(server) = server {
             let tx = tx.clone();

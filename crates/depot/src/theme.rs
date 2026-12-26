@@ -87,13 +87,17 @@ pub fn run(args: &[String]) -> Result<i32> {
     let gantry_status = if proc::gantry_socket_path().is_some_and(|p| proc::socket_alive(&p))
         && proc::find_in_path("gantry").is_some()
     {
-        match Command::new("gantry")
-            .args(["theme", target.as_str()])
-            .output()
-        {
-            Ok(o) if o.status.success() => format!("updated ({})", target.as_str()),
-            Ok(o) => format!("error ({})", String::from_utf8_lossy(&o.stderr).trim()),
-            Err(e) => format!("error ({e})"),
+        if query_gantry_theme().as_deref() == Some("lamproom") {
+            "following (lamproom)".into()
+        } else {
+            match Command::new("gantry")
+                .args(["theme", target.as_str()])
+                .output()
+            {
+                Ok(o) if o.status.success() => format!("updated ({})", target.as_str()),
+                Ok(o) => format!("error ({})", String::from_utf8_lossy(&o.stderr).trim()),
+                Err(e) => format!("error ({e})"),
+            }
         }
     } else {
         "skipped (not running)".into()
@@ -138,6 +142,10 @@ fn gantry_current_theme() -> Option<String> {
     if !proc::gantry_socket_path().is_some_and(|p| proc::socket_alive(&p)) {
         return None;
     }
+    query_gantry_theme()
+}
+
+fn query_gantry_theme() -> Option<String> {
     let out = Command::new("gantry")
         .args(["status", "--json"])
         .output()
