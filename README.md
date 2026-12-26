@@ -35,10 +35,11 @@ Meta-CLI and standalone theme lamp for the [Lamproom](https://github.com/Lamproo
 Every drawer in the suite reads `~/.config/bar-anchor/config.toml` (`BAR_ANCHOR_CONFIG` points elsewhere). `lamproom scale` and `lamproom scrim` write it for you, and open drawers pick a change up at once. An empty or missing file gives these defaults:
 
 ```toml
-scale = "default"    # "default" (1.0), "comfort" (1.15), "large" (1.25) or a number from 0.8 to 1.6
-auto_width = true    # widen drawers with the scale (drawers wider than 700 px keep their width)
-scrim = "strong"     # how much an open drawer dims the screen behind it: "off", "subtle" or "strong"
-panel_alpha = 1.0    # drawer opacity, from 0.5 to 1.0
+scale = "default"       # "default" (1.0), "comfort" (1.15), "large" (1.25) or a number from 0.8 to 1.6
+auto_width = true       # widen drawers with the scale (drawers wider than 700 px keep their width)
+scrim = "strong"        # how much an open drawer dims the screen behind it: "off", "subtle" or "strong"
+panel_alpha = 1.0       # drawer opacity, from 0.5 to 1.0
+# idle_exit_secs = 600  # seconds a hidden drawer waits before exiting (omit for each app's default, 0 disables)
 ```
 
 The theme is not a config key: `lamproom theme` writes it to `$XDG_STATE_HOME/lamproom/theme.json` and `palette.css`, and the theme drawer keeps its own choices (wallpaper sync, the last dark and light palettes) in `$XDG_STATE_HOME/lamproom/prefs.json`.
