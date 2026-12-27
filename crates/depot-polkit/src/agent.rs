@@ -195,22 +195,36 @@ trait Registrar {
     fn unregister(&self, session: &str);
 }
 
+/// Whether polkitd refused to register because the session has an agent. It
+/// has no error name for this, only `Failed` and this text, never translated.
+fn already_exists(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(_, Some(text), _) if text.contains("already exists"))
+}
+
 struct Polkitd(Connection);
 
 impl Registrar for Polkitd {
     fn register(&self) -> Result<(String, Option<String>)> {
         let session = session_id(&self.0)?;
-        // polkitd may still have this agent, from a try whose answer never
-        // came or a restart noticed late, and would refuse it for good. Only
-        // the connection that registered an agent can remove it, so another
-        // agent is safe.
-        self.unregister(&session);
-        let reply = call(
-            &self.0,
-            REGISTRAR,
-            "RegisterAuthenticationAgent",
-            &(subject(&session), locale(), AGENT_PATH),
-        )?;
+        let register = || {
+            call(
+                &self.0,
+                REGISTRAR,
+                "RegisterAuthenticationAgent",
+                &(subject(&session), locale(), AGENT_PATH),
+            )
+        };
+        let reply = match register() {
+            // polkitd may still have this agent, from a try whose answer never
+            // came, and would refuse it for good. Only the connection that
+            // registered an agent can remove it, so another agent is safe.
+            // Not done up front: a hung polkitd would take two timeouts.
+            Err(e) if already_exists(&e) => {
+                self.unregister(&session);
+                register()
+            }
+            reply => reply,
+        }?;
         // The sender is the polkitd that took the registration, even if
         // another has its name by now.
         let owner = reply.header().sender().map(|s| s.to_string());
