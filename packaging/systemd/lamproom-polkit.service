@@ -9,7 +9,7 @@ Type=simple
 ExecStart=/usr/bin/lamproom-polkit
 Restart=on-failure
 RestartSec=2
-Slice=app.slice
+Slice=session.slice
 
 [Install]
 WantedBy=graphical-session.target
