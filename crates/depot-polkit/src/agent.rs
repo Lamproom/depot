@@ -47,22 +47,25 @@ struct Agent {
     tx: Sender<Msg>,
 }
 
+/// The unique bus name polkitd has now, if it is running.
+async fn polkitd_owner(conn: &Connection) -> Option<String> {
+    conn.call_method(
+        Some(DBUS),
+        "/org/freedesktop/DBus",
+        Some(DBUS),
+        "GetNameOwner",
+        &(POLKIT,),
+    )
+    .await
+    .ok()
+    .and_then(|m| m.body().deserialize::<String>().ok())
+}
+
 /// Whether polkitd itself sent this call, so no other process can put up a
 /// password dialog. Asked anew each time: polkitd has a new unique name after
 /// a restart, and the bus never reuses one.
 async fn from_polkitd(conn: &Connection, header: &Header<'_>) -> Result<(), AgentError> {
-    let owner = conn
-        .call_method(
-            Some(DBUS),
-            "/org/freedesktop/DBus",
-            Some(DBUS),
-            "GetNameOwner",
-            &(POLKIT,),
-        )
-        .await
-        .ok()
-        .and_then(|m| m.body().deserialize::<String>().ok());
-    match (header.sender(), owner) {
+    match (header.sender(), polkitd_owner(conn).await) {
         (Some(sender), Some(owner)) if sender.as_str() == owner => Ok(()),
         _ => {
             log("refused a call that did not come from polkitd");
@@ -184,30 +187,46 @@ fn subject(session: &str) -> Subject {
 
 const REGISTRAR: (&str, &str, &str) = (POLKIT, AUTHORITY_PATH, AUTHORITY);
 
-/// Registers for the current session and returns its id.
-fn register(conn: &Connection) -> Result<String> {
-    let session = session_id(conn)?;
-    call(
-        conn,
-        REGISTRAR,
-        "RegisterAuthenticationAgent",
-        &(subject(&session), locale(), AGENT_PATH),
-    )?;
-    Ok(session)
+/// Where the agent registers: polkitd, or a stand-in for it in tests.
+trait Registrar {
+    /// Registers for the current session. Returns the session's id and the
+    /// unique bus name of the polkitd that has it now.
+    fn register(&self) -> Result<(String, Option<String>)>;
+    fn unregister(&self, session: &str);
 }
 
-fn unregister(conn: &Connection, session: &str) {
-    let _ = call(
-        conn,
-        REGISTRAR,
-        "UnregisterAuthenticationAgent",
-        &(subject(session), AGENT_PATH),
-    );
+struct Polkitd(Connection);
+
+impl Registrar for Polkitd {
+    fn register(&self) -> Result<(String, Option<String>)> {
+        let session = session_id(&self.0)?;
+        // polkitd may still have this agent, from a try whose answer never
+        // came or a restart noticed late, and would refuse it for good. Only
+        // the connection that registered an agent can remove it, so another
+        // agent is safe.
+        self.unregister(&session);
+        call(
+            &self.0,
+            REGISTRAR,
+            "RegisterAuthenticationAgent",
+            &(subject(&session), locale(), AGENT_PATH),
+        )?;
+        Ok((session, zbus::block_on(polkitd_owner(&self.0))))
+    }
+
+    fn unregister(&self, session: &str) {
+        let _ = call(
+            &self.0,
+            REGISTRAR,
+            "UnregisterAuthenticationAgent",
+            &(subject(session), AGENT_PATH),
+        );
+    }
 }
 
 enum Event {
-    /// polkitd took or left its name; whether it is there now.
-    Polkitd(bool),
+    /// polkitd took or left its name: its new unique name, empty if it left.
+    Polkitd(String),
     BusLost,
     /// Unregister, then hang up.
     Stop(mpsc::Sender<()>),
@@ -250,7 +269,7 @@ fn watch_polkitd(mut changes: MessageStream, events: &mpsc::Sender<Event>) {
             None => Event::BusLost,
             Some(Err(_)) => continue,
             Some(Ok(m)) => match m.body().deserialize::<(String, String, String)>() {
-                Ok((_, _, owner)) => Event::Polkitd(!owner.is_empty()),
+                Ok((_, _, owner)) => Event::Polkitd(owner),
                 Err(_) => continue,
             },
         };
@@ -283,7 +302,18 @@ fn serve(
     let changes = zbus::block_on(MessageStream::for_match_rule(rule, &conn, None))?;
     std::thread::spawn(move || watch_polkitd(changes, &watcher));
 
+    keep_registered(&Polkitd(conn), tx, events)
+}
+
+/// Registers, and again whenever polkitd restarts, until told to stop.
+fn keep_registered(
+    polkitd: &impl Registrar,
+    tx: &Sender<Msg>,
+    events: &mpsc::Receiver<Event>,
+) -> Result<()> {
     let mut session: Option<String> = None;
+    // The polkitd that `session` is registered with.
+    let mut registered_owner: Option<String> = None;
     let mut told = String::new();
     let mut retry = RETRY_FIRST;
     // When to try to register next; none while registered or without polkitd.
@@ -294,10 +324,11 @@ fn serve(
             None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match event {
-            Err(RecvTimeoutError::Timeout) => match register(&conn) {
-                Ok(id) => {
+            Err(RecvTimeoutError::Timeout) => match polkitd.register() {
+                Ok((id, owner)) => {
                     log(&format!("registered for session {id}"));
                     session = Some(id);
+                    registered_owner = owner;
                     told.clear();
                     retry = RETRY_FIRST;
                     wait = None;
@@ -313,23 +344,106 @@ fn serve(
                     retry = (retry * 2).min(RETRY_MAX);
                 }
             },
-            Ok(Event::Polkitd(there)) => {
+            // Registering started polkitd over D-Bus activation, so this is
+            // news of the one that has the registration already.
+            Ok(Event::Polkitd(owner))
+                if !owner.is_empty() && registered_owner.as_deref() == Some(owner.as_str()) => {}
+            Ok(Event::Polkitd(owner)) => {
                 // Whatever the old polkitd was asking is void now, and the new
                 // one knows no agents.
                 session = None;
+                registered_owner = None;
                 let _ = tx.send_blocking(Msg::PolkitdGone);
                 retry = RETRY_FIRST;
-                wait = there.then_some(Duration::ZERO);
+                wait = (!owner.is_empty()).then_some(Duration::ZERO);
             }
             Ok(Event::BusLost) => anyhow::bail!("the connection closed"),
             Ok(Event::Stop(done)) => {
                 if let Some(id) = &session {
-                    unregister(&conn, id);
+                    polkitd.unregister(id);
                 }
                 let _ = done.send(());
                 return Ok(());
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Each registration goes to the next polkitd in `news`, by its bus name,
+    /// and queues the events beside it before it returns, which is how early
+    /// the watcher can be.
+    struct Fake {
+        news: RefCell<Vec<(&'static str, Vec<Event>)>>,
+        events: mpsc::Sender<Event>,
+        registered: Cell<u32>,
+        unregistered: RefCell<Vec<String>>,
+    }
+
+    impl Registrar for Fake {
+        fn register(&self) -> Result<(String, Option<String>)> {
+            self.registered.set(self.registered.get() + 1);
+            let (owner, news) = self.news.borrow_mut().remove(0);
+            for event in news {
+                self.events.send(event).unwrap();
+            }
+            Ok(("c1".into(), Some(owner.into())))
+        }
+
+        fn unregister(&self, session: &str) {
+            self.unregistered.borrow_mut().push(session.into());
+        }
+    }
+
+    /// Runs until the news stops the agent. Returns the fake and how often the
+    /// dialog heard that polkitd was gone.
+    fn run(news: Vec<(&'static str, Vec<Event>)>) -> (Fake, usize) {
+        let (events, rx) = mpsc::channel();
+        let (tx, msgs) = async_channel::unbounded();
+        let fake = Fake {
+            news: RefCell::new(news),
+            events,
+            registered: Cell::new(0),
+            unregistered: RefCell::new(vec![]),
+        };
+        keep_registered(&fake, &tx, &rx).unwrap();
+        let gone = std::iter::from_fn(|| msgs.try_recv().ok())
+            .filter(|m| matches!(m, Msg::PolkitdGone))
+            .count();
+        (fake, gone)
+    }
+
+    fn owner(name: &str) -> Event {
+        Event::Polkitd(name.into())
+    }
+
+    fn stop() -> Event {
+        Event::Stop(mpsc::channel().0)
+    }
+
+    #[test]
+    fn starting_polkitd_by_registering_is_not_a_restart() {
+        let (fake, gone) = run(vec![(":1.5", vec![owner(":1.5"), stop()])]);
+        assert_eq!(fake.registered.get(), 1);
+        assert_eq!(gone, 0);
+        // Only a session that is still registered is unregistered at the end.
+        assert_eq!(*fake.unregistered.borrow(), ["c1"]);
+    }
+
+    #[test]
+    fn registers_again_with_a_restarted_polkitd() {
+        let restart = vec![owner(":1.5"), owner(""), owner(":1.6")];
+        let (fake, gone) = run(vec![
+            (":1.5", restart),
+            (":1.6", vec![owner(":1.6"), stop()]),
+        ]);
+        assert_eq!(fake.registered.get(), 2);
+        assert!(gone > 0);
+        assert_eq!(*fake.unregistered.borrow(), ["c1"]);
     }
 }
