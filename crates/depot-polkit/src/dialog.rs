@@ -95,6 +95,9 @@ fn take_text(entry: &gtk::Editable) -> Secret {
     // copy of the password on the heap that nothing wipes.
     let text = unsafe {
         let text = gtk::ffi::gtk_editable_get_text(entry.to_glib_none().0);
+        if text.is_null() {
+            return Zeroizing::new(Vec::new());
+        }
         Zeroizing::new(CStr::from_ptr(text).to_bytes().to_vec())
     };
     if !text.is_empty() {
