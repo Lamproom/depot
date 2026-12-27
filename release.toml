@@ -1,6 +1,7 @@
 name = "depot"
-bins = ["lamproom", "lamproom-board"]
-build_args = ["-p", "depot", "-p", "depot-board"]
+bins = ["lamproom", "lamproom-board", "lamproom-polkit"]
+build_args = ["-p", "depot", "-p", "depot-board", "-p", "depot-polkit"]
+linux_include = ["packaging/systemd"]
 windows_bins = ["lamproom"]
 windows_build_args = ["-p", "depot"]
 windows_archive = "zip"

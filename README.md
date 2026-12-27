@@ -18,11 +18,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
 
-Meta-CLI and standalone theme lamp for the [Lamproom](https://github.com/Lamproom) suite. Wraps `bar-anchor`'s shared app catalog and 8 WCAG-verified palettes into one CLI (`lamproom`, zero GTK dependency) and a Linux GTK4 layer-shell drawer (`lamproom-board`):
+Meta-CLI and standalone theme lamp for the [Lamproom](https://github.com/Lamproom) suite. Wraps `bar-anchor`'s shared app catalog and 8 WCAG-verified palettes into one CLI (`lamproom`, zero GTK dependency) and a Linux GTK4 layer-shell drawer (`lamproom-board`). It also ships the suite's Polkit password dialog (`lamproom-polkit`):
 
 - `lamproom bar`: emits a Waybar/Gantry JSON stream for the quiet `desk` theme lamp watching `theme.json`.
 - `lamproom toggle [--center]`: opens or closes `lamproom-board`, a 2x4 grid of self-previewing palette cards (`1-8` pick, `d` dark/light flip, `w` wallpaper toggle, `Esc` close).
-- `lamproom doctor [--json] [--fast] [--app <id>]`: runs shared checks once (compositor, bar host, deleted binaries after upgrades, duplicate `<app> bar` streams, `~/.local/bin` shadowing `/usr/bin`, theme sync, stale drawer sockets, failed user units) and fans out per-app `doctor` checks in parallel.
+- `lamproom doctor [--json] [--fast] [--app <id>]`: runs shared checks once (compositor, bar host, deleted binaries after upgrades, duplicate `<app> bar` streams, `~/.local/bin` shadowing `/usr/bin`, theme sync, stale drawer sockets, failed user units, the Polkit agent) and fans out per-app `doctor` checks in parallel.
 - `lamproom status [--json]`: reports active theme, Gantry status, resident drawers, daemons, systemd unit states, duplicate bar streams, and total RSS.
 - `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, and updates Daypress.
 - `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps.
@@ -43,6 +43,16 @@ panel_alpha = 1.0       # drawer opacity, from 0.5 to 1.0
 ```
 
 The theme is not a config key: `lamproom theme` writes it to `$XDG_STATE_HOME/lamproom/theme.json` and `palette.css`, and the theme drawer keeps its own choices (wallpaper sync, the last dark and light palettes) in `$XDG_STATE_HOME/lamproom/prefs.json`.
+
+## Polkit agent
+
+`lamproom-polkit` (Linux) asks for your password when an app needs root through Polkit, in a dialog that follows the suite's theme and scale. A session has one agent at a time, so turn off any other one first (`hyprpolkitagent`, for example), then:
+
+```sh
+systemctl --user enable --now lamproom-polkit.service
+```
+
+Until the other agent stops, `lamproom-polkit` keeps running and tries to register again every 30 seconds. It never runs as root: polkit's own helper checks the password, over `/run/polkit/agent-helper.socket`, or through the setuid helper on systems without that socket. The helper only starts once you submit a password, so cancelling the dialog doesn't count as a failed login.
 
 ## Install
 

@@ -1,0 +1,29 @@
+[package]
+name = "depot-polkit"
+description = "GTK4 layer-shell Polkit authentication agent for the Lamproom suite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "lamproom-polkit"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+bar-anchor = { workspace = true, features = ["gtk"] }
+# The Stream trait, to read zbus's signal stream one at a time.
+futures-core = "0.3"
+gtk.workspace = true
+# The same version bar-anchor's drawers use.
+gtk4-layer-shell = "0.8"
+libc.workspace = true
+serde.workspace = true
+# polkitd and logind on the system bus.
+zbus = { version = "6", default-features = false, features = ["default-rt", "service"] }
+zeroize = "1"
