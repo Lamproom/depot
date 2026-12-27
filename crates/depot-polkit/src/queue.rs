@@ -15,8 +15,15 @@ pub enum Begin<T> {
     Queued,
     /// It was cancelled already.
     Cancelled(T),
-    /// Too many are waiting, or its cookie is in use.
-    Refused(T),
+    Refused(T, Refusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A request with the same cookie is on screen or waiting.
+    Duplicate,
+    /// Too many are waiting.
+    Full,
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,8 +58,11 @@ impl<T> Queue<T> {
         }
         let known =
             self.active.as_deref() == Some(cookie) || self.waiting.iter().any(|(c, _)| c == cookie);
-        if known || self.waiting.len() >= MAX_WAITING {
-            return Begin::Refused(item);
+        if known {
+            return Begin::Refused(item, Refusal::Duplicate);
+        }
+        if self.waiting.len() >= MAX_WAITING {
+            return Begin::Refused(item, Refusal::Full);
         }
         if self.active.is_some() {
             self.waiting.push_back((cookie.to_owned(), item));
@@ -120,10 +130,10 @@ mod tests {
     fn refuses_a_cookie_in_use_and_a_flood() {
         let mut q = Queue::new();
         assert_eq!(q.begin("a", 0), Begin::Show(0));
-        assert_eq!(q.begin("a", 1), Begin::Refused(1));
+        assert_eq!(q.begin("a", 1), Begin::Refused(1, Refusal::Duplicate));
         for i in 0..MAX_WAITING {
             assert_eq!(q.begin(&format!("w{i}"), 2), Begin::Queued);
         }
-        assert_eq!(q.begin("more", 3), Begin::Refused(3));
+        assert_eq!(q.begin("more", 3), Begin::Refused(3, Refusal::Full));
     }
 }

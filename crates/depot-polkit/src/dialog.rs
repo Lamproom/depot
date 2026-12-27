@@ -9,7 +9,7 @@
 use crate::agent::log;
 use crate::helper::{self, Event, Outcome, Secret, Session};
 use crate::identity::Choice;
-use crate::queue::{Begin, Cancel, Queue};
+use crate::queue::{Begin, Cancel, Queue, Refusal};
 use async_channel::Sender;
 use bar_anchor::config::Config;
 use bar_anchor::{look, palette, widgets};
@@ -177,9 +177,13 @@ impl Desk {
                     Begin::Show(request) => self.show(request),
                     Begin::Queued => {}
                     Begin::Cancelled(request) => request.answer(Answer::Cancelled),
-                    Begin::Refused(request) => {
-                        log("refused a request: too many are waiting");
-                        request.answer(Answer::Failed("too many requests are waiting".into()));
+                    Begin::Refused(request, refusal) => {
+                        let why = match refusal {
+                            Refusal::Duplicate => "a request with this cookie is already open",
+                            Refusal::Full => "too many requests are waiting",
+                        };
+                        log(&format!("refused a request: {why}"));
+                        request.answer(Answer::Failed(why.into()));
                     }
                 }
             }
