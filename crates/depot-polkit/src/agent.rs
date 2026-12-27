@@ -205,13 +205,16 @@ impl Registrar for Polkitd {
         // the connection that registered an agent can remove it, so another
         // agent is safe.
         self.unregister(&session);
-        call(
+        let reply = call(
             &self.0,
             REGISTRAR,
             "RegisterAuthenticationAgent",
             &(subject(&session), locale(), AGENT_PATH),
         )?;
-        Ok((session, zbus::block_on(polkitd_owner(&self.0))))
+        // The sender is the polkitd that took the registration, even if
+        // another has its name by now.
+        let owner = reply.header().sender().map(|s| s.to_string());
+        Ok((session, owner))
     }
 
     fn unregister(&self, session: &str) {
