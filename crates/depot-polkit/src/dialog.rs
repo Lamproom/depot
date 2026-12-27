@@ -80,12 +80,21 @@ fn clean(text: &str, max: usize) -> String {
 
 /// What is asking: the command (`pkexec` gives one), else the process.
 fn context(details: &HashMap<String, String>) -> Option<String> {
-    if let Some(cmd) = details.get("command_line").filter(|c| !c.is_empty()) {
-        return Some(clean(cmd, 400));
+    let cmd = details.get("command_line").map(|c| clean(c, 400));
+    if let Some(cmd) = cmd.filter(|c| !c.is_empty()) {
+        return Some(cmd);
     }
     let pid: u32 = details.get("polkit.subject-pid")?.parse().ok()?;
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(format!("{} (process {pid})", clean(&name, 64)))
+}
+
+/// What to show for a failed try: the last error PAM gave for it, never plain
+/// information, which does not say what went wrong.
+fn failure(said: &[Said]) -> &str {
+    said.iter()
+        .rfind(|s| s.error)
+        .map_or("That did not work. Try again.", |s| &s.text)
 }
 
 /// Takes what is typed in `entry` and leaves it empty.
@@ -243,6 +252,12 @@ enum Talk {
     Asked { session: Session, echo: bool },
 }
 
+/// A message from PAM.
+struct Said {
+    text: String,
+    error: bool,
+}
+
 struct Dialog {
     desk: Weak<Desk>,
     request: Request,
@@ -259,10 +274,10 @@ struct Dialog {
     turn: Cell<u32>,
     /// Typed before the helper asked for it.
     held: RefCell<Option<Secret>>,
-    /// The last thing PAM said in this try.
-    said: RefCell<Option<String>>,
+    /// What PAM said since the last answer.
+    said: RefCell<Vec<Said>>,
     failures: Cell<u32>,
-    /// Submitted empty once already.
+    /// Submitted empty once already at this prompt.
     nudged: Cell<bool>,
     _styles: Styles,
 }
@@ -363,7 +378,7 @@ impl Dialog {
             talk: RefCell::new(Talk::Idle),
             turn: Cell::new(0),
             held: RefCell::new(None),
-            said: RefCell::new(None),
+            said: RefCell::new(vec![]),
             failures: Cell::new(0),
             nudged: Cell::new(false),
             _styles: styles,
@@ -496,20 +511,23 @@ impl Dialog {
         }
         let idle = matches!(*self.talk.borrow(), Talk::Idle);
         if answer.is_empty() && !echo {
-            // An empty password is a failed login. Before the helper has
-            // started, a second Enter starts it without an answer, for a PAM
-            // setup that wants a finger or a key instead.
-            if !idle || !self.nudged.replace(true) {
+            // An empty password is usually a failed login, so it takes a
+            // second Enter. Before the helper has started, that starts it
+            // without an answer, for a PAM setup that wants a finger or a key
+            // instead. At a prompt it sends the empty answer, for an account
+            // without a password or a step that can be skipped.
+            if !self.nudged.replace(true) {
                 return self.say(
                     if idle {
                         "Type your password. For a fingerprint or security key, press Enter again."
                     } else {
-                        "Type your password first."
+                        "Nothing typed. To send an empty answer, press Enter again."
                     },
                     false,
                 );
             }
         }
+        self.said.borrow_mut().clear();
         match self.talk.replace(Talk::Idle) {
             Talk::Asked { session, .. } => {
                 session.answer(answer);
@@ -527,7 +545,6 @@ impl Dialog {
     fn start(self: &Rc<Self>) {
         let turn = self.turn.get() + 1;
         self.turn.set(turn);
-        self.said.take();
         let users = &self.request.choice.users;
         let selected = self.who.as_ref().map(|w| w.selected() as usize);
         let user = selected
@@ -569,30 +586,32 @@ impl Dialog {
                 let text = text.trim_end_matches([':', ' ']);
                 self.prompt
                     .set_text(if text.is_empty() { PASSWORD } else { text });
-                let said = self.said.borrow().clone();
-                self.say(said.as_deref().unwrap_or_default(), false);
+                self.nudged.set(false);
+                match self.said.borrow().last() {
+                    Some(said) => self.say(&said.text, said.error),
+                    None => self.say("", false),
+                }
                 self.set_ready(true);
             }
             Event::Error(text) | Event::Info(text) if text.trim().is_empty() => {}
-            Event::Error(text) => {
-                self.say(&text, true);
-                self.said.replace(Some(text));
-            }
-            Event::Info(text) => {
-                self.say(&text, false);
-                self.said.replace(Some(text));
-            }
+            Event::Error(text) => self.heard(text, true),
+            Event::Info(text) => self.heard(text, false),
             Event::Done(Outcome::Success) => self.end(Answer::Authenticated),
             Event::Done(Outcome::Cancelled) => self.end(Answer::Cancelled),
             Event::Done(Outcome::Failure) => {
                 let said = self.said.take();
-                self.failed(said.as_deref().unwrap_or("That did not work. Try again."));
+                self.failed(failure(&said));
             }
             Event::Done(Outcome::Broken(why)) => {
                 log(&why);
                 self.failed(&format!("Something went wrong: {why}."));
             }
         }
+    }
+
+    fn heard(&self, text: String, error: bool) {
+        self.say(&text, error);
+        self.said.borrow_mut().push(Said { text, error });
     }
 
     /// One try is over. The next answer starts a fresh helper for the same
@@ -623,5 +642,31 @@ mod tests {
         );
         assert_eq!(clean("abcdef", 3), "abc...");
         assert_eq!(clean("\u{e9}\u{e9}", 2), "\u{e9}\u{e9}");
+    }
+
+    #[test]
+    fn a_blank_command_line_falls_back_to_the_process() {
+        let pid = std::process::id();
+        let details = HashMap::from([
+            ("command_line".to_owned(), " \n\u{200b}\t".to_owned()),
+            ("polkit.subject-pid".to_owned(), pid.to_string()),
+        ]);
+        let context = context(&details).unwrap();
+        assert!(
+            context.ends_with(&format!("(process {pid})")),
+            "{context:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_shows_only_what_pam_called_an_error() {
+        let said = |text: &str, error| Said {
+            text: text.into(),
+            error,
+        };
+        let info = said("Touch the sensor", false);
+        assert_eq!(failure(&[info]), "That did not work. Try again.");
+        let locked = [said("Account expired", true), said("Bye", false)];
+        assert_eq!(failure(&locked), "Account expired");
     }
 }
