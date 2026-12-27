@@ -333,7 +333,10 @@ fn run_shared_checks() -> Vec<Check> {
             })
         });
 
-        let mut out = Vec::with_capacity(8);
+        #[cfg(target_os = "linux")]
+        let polkit_h = scope.spawn(check_polkit);
+
+        let mut out = Vec::with_capacity(9);
         out.push(comp_h.join().expect("compositor check panicked"));
         out.extend(proc_h.join().expect("proc check panicked"));
         if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
@@ -347,8 +350,42 @@ fn run_shared_checks() -> Vec<Check> {
         if let Some(c) = systemd_h.join().expect("systemd check panicked") {
             out.push(c);
         }
+        #[cfg(target_os = "linux")]
+        out.push(polkit_h.join().expect("polkit check panicked"));
         out
     })
+}
+
+/// The Polkit agent is optional: another one may serve the session, so only a
+/// unit that is enabled and not running is a problem.
+#[cfg(target_os = "linux")]
+fn check_polkit() -> Check {
+    const BINARY: &str = "lamproom-polkit";
+    const UNIT: &str = "lamproom-polkit.service";
+    let check = |level, detail: String| Check {
+        name: "polkit agent".into(),
+        level,
+        detail,
+    };
+    if proc::find_in_path(BINARY).is_none() {
+        return check(Level::Info, format!("{BINARY} is not installed"));
+    }
+    let units = proc::query_user_units(&[UNIT]);
+    let unit = units.get(UNIT);
+    match unit.and_then(|u| u.active_state.as_deref()) {
+        Some("active") => check(Level::Ok, format!("{UNIT} running")),
+        Some("failed") => check(
+            Level::Fail,
+            format!("{UNIT} failed; see `journalctl --user -u {UNIT}`"),
+        ),
+        _ if unit.is_some_and(|u| u.is_enabled()) => {
+            check(Level::Warn, format!("{UNIT} is enabled but not running"))
+        }
+        _ => check(
+            Level::Info,
+            format!("{UNIT} is off; `systemctl --user enable --now {UNIT}` turns it on"),
+        ),
+    }
 }
 
 fn check_app(spec: &'static AppSpec, fast: bool, timeout: Duration) -> AppCheck {
