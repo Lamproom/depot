@@ -89,12 +89,39 @@ fn context(details: &HashMap<String, String>) -> Option<String> {
     Some(format!("{} (process {pid})", clean(&name, 64)))
 }
 
-/// What to show for a failed try: the last error PAM gave for it, never plain
-/// information, which does not say what went wrong.
-fn failure(said: &[Said]) -> &str {
-    said.iter()
-        .rfind(|s| s.error)
-        .map_or("That did not work. Try again.", |s| &s.text)
+/// The messages in `said` that are errors, or those that are not, as one text.
+/// A repeated message (each try at a fingerprint reader) counts once.
+fn joined(said: &[Said], error: bool) -> String {
+    let mut texts: Vec<&str> = vec![];
+    for s in said.iter().filter(|s| s.error == error) {
+        if !texts.contains(&s.text.as_str()) {
+            texts.push(&s.text);
+        }
+    }
+    texts.join(" ")
+}
+
+/// What to show while a try goes on, and whether it is an error: the newest
+/// message with those of its kind right before it, since one notice can come
+/// as several messages.
+fn latest(said: &[Said]) -> Option<(String, bool)> {
+    let error = said.last()?.error;
+    let from = said
+        .iter()
+        .rposition(|s| s.error != error)
+        .map_or(0, |i| i + 1);
+    Some((joined(&said[from..], error), error))
+}
+
+/// What to show for a failed try, and whether it is an error: what PAM called
+/// an error, else what it said at all. `pam_faillock` reports a locked account
+/// as plain information.
+fn failure(said: &[Said]) -> (String, bool) {
+    [true, false]
+        .into_iter()
+        .map(|error| (joined(said, error), error))
+        .find(|(text, _)| !text.is_empty())
+        .unwrap_or_else(|| ("That did not work. Try again.".into(), true))
 }
 
 /// Takes what is typed in `entry` and leaves it empty.
@@ -587,10 +614,8 @@ impl Dialog {
                 self.prompt
                     .set_text(if text.is_empty() { PASSWORD } else { text });
                 self.nudged.set(false);
-                match self.said.borrow().last() {
-                    Some(said) => self.say(&said.text, said.error),
-                    None => self.say("", false),
-                }
+                let (text, error) = latest(&self.said.borrow()).unwrap_or_default();
+                self.say(&text, error);
                 self.set_ready(true);
             }
             Event::Error(text) | Event::Info(text) if text.trim().is_empty() => {}
@@ -600,23 +625,25 @@ impl Dialog {
             Event::Done(Outcome::Cancelled) => self.end(Answer::Cancelled),
             Event::Done(Outcome::Failure) => {
                 let said = self.said.take();
-                self.failed(failure(&said));
+                let (why, error) = failure(&said);
+                self.failed(&why, error);
             }
             Event::Done(Outcome::Broken(why)) => {
                 log(&why);
-                self.failed(&format!("Something went wrong: {why}."));
+                self.failed(&format!("Something went wrong: {why}."), true);
             }
         }
     }
 
     fn heard(&self, text: String, error: bool) {
-        self.say(&text, error);
         self.said.borrow_mut().push(Said { text, error });
+        let (text, error) = latest(&self.said.borrow()).unwrap_or_default();
+        self.say(&text, error);
     }
 
     /// One try is over. The next answer starts a fresh helper for the same
     /// cookie, which polkitd keeps until this request is answered.
-    fn failed(self: &Rc<Self>, why: &str) {
+    fn failed(self: &Rc<Self>, why: &str, error: bool) {
         self.held.take();
         self.talk.replace(Talk::Idle);
         self.failures.set(self.failures.get() + 1);
@@ -625,7 +652,7 @@ impl Dialog {
         }
         self.nudged.set(false);
         self.prompt.set_text(PASSWORD);
-        self.say(why, true);
+        self.say(why, error);
         self.set_ready(true);
     }
 }
@@ -658,15 +685,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_failure_shows_only_what_pam_called_an_error() {
-        let said = |text: &str, error| Said {
+    fn said(text: &str, error: bool) -> Said {
+        Said {
             text: text.into(),
             error,
-        };
-        let info = said("Touch the sensor", false);
-        assert_eq!(failure(&[info]), "That did not work. Try again.");
-        let locked = [said("Account expired", true), said("Bye", false)];
-        assert_eq!(failure(&locked), "Account expired");
+        }
+    }
+
+    /// What `pam_faillock` sends for a locked account, before a bare failure.
+    fn locked() -> [Said; 2] {
+        [
+            said("The account is locked due to 3 failed logins.", false),
+            said("(10 minutes left to unlock)", false),
+        ]
+    }
+    const LOCKED: &str =
+        "The account is locked due to 3 failed logins. (10 minutes left to unlock)";
+
+    #[test]
+    fn a_failure_shows_errors_then_information_then_a_fallback() {
+        let expired = [
+            said("Touch the sensor", false),
+            said("Account expired.", true),
+            said("Bye", false),
+            said("Ask an administrator.", true),
+        ];
+        assert_eq!(
+            failure(&expired),
+            ("Account expired. Ask an administrator.".into(), true)
+        );
+        assert_eq!(failure(&locked()), (LOCKED.into(), false));
+        assert_eq!(failure(&[]), ("That did not work. Try again.".into(), true));
+    }
+
+    #[test]
+    fn a_notice_in_several_messages_stays_whole_while_waiting() {
+        assert_eq!(latest(&[]), None);
+        assert_eq!(latest(&locked()), Some((LOCKED.into(), false)));
+        let mut tries = vec![
+            said("Touch the sensor", false),
+            said("No match", true),
+            said("No match", true),
+        ];
+        assert_eq!(latest(&tries), Some(("No match".into(), true)));
+        tries.push(said("Touch the sensor", false));
+        assert_eq!(latest(&tries), Some(("Touch the sensor".into(), false)));
     }
 }
