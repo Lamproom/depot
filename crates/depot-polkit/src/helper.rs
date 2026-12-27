@@ -373,15 +373,20 @@ fn run(
         Some(_) => format!("{cookie}\n"),
         None => format!("{username}\n{cookie}\n"),
     };
+    // The owner needs its own handle to hang up with, so without one there is
+    // no conversation.
     let ready = {
         let mut line = lock(line);
-        line.stream = stream.try_clone().ok();
-        line.stream.is_some() && !line.cancelled
+        stream.try_clone().map(|s| {
+            line.stream = Some(s);
+            !line.cancelled
+        })
     };
-    let mut outcome = Outcome::Cancelled;
-    if ready {
-        outcome = converse(&stream, hello.as_bytes(), answers, emit);
-    }
+    let outcome = match ready {
+        Ok(true) => converse(&stream, hello.as_bytes(), answers, emit),
+        Ok(false) => Outcome::Cancelled,
+        Err(e) => Outcome::Broken(format!("cannot keep hold of the polkit helper: {e}")),
+    };
     let cancelled = {
         let mut line = lock(line);
         line.stream = None;
