@@ -1,6 +1,7 @@
 [Unit]
 Description=Lamproom wallpaper daemon (awww)
 ConditionEnvironment=LAMPROOM_SESSION=1
+ConditionPathExists=/usr/bin/awww-daemon
 PartOf=lamproom-session.target
 After=lamproom-session.target
 

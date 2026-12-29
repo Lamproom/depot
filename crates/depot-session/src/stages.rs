@@ -740,12 +740,13 @@ fn wait_wave_units(
 }
 
 /// Runs inside `lamproom-daypress.service`: waits for `awww-daemon`'s socket
-/// instead of sleeping blindly, then runs `daypress apply`.
+/// when `awww-daemon` is installed, then runs `daypress apply`.
 pub fn daypress_apply() -> Result<i32> {
     if depot_core::proc::find_in_path("daypress").is_none() {
         return Ok(0);
     }
-    if let (Some(rt), Ok(wd)) = (util::xdg_runtime_dir(), std::env::var("WAYLAND_DISPLAY"))
+    if depot_core::proc::find_in_path("awww-daemon").is_some()
+        && let (Some(rt), Ok(wd)) = (util::xdg_runtime_dir(), std::env::var("WAYLAND_DISPLAY"))
         && !wd.is_empty()
     {
         let sock = rt.join(format!("{wd}-awww-daemon.sock"));

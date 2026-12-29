@@ -1,9 +1,8 @@
 [Unit]
-Description=Apply Daypress wallpaper after awww-daemon socket is ready
+Description=Apply Daypress wallpaper
 ConditionEnvironment=LAMPROOM_SESSION=1
 PartOf=lamproom-session.target
-Wants=lamproom-awww.service
-After=lamproom-awww.service
+After=lamproom-awww.service daypress.service
 
 [Service]
 Slice=session-lamproom.slice
