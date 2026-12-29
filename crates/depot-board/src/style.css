@@ -72,8 +72,8 @@ window.drawer switch:checked > slider {
   background: transparent;
   border: 1px solid alpha(@ba_border, 0.7);
   border-radius: 7px;
-  padding: 4px 9px;
-  font-size: 10.2px;
+  padding: 0.22em 0.65em 0.16em 0.65em;
+  font-size: 0.84em;
   color: @ba_accent;
 }
 .panel button.xlink-btn:hover {
@@ -382,3 +382,331 @@ window.drawer.scale-large .pc-mode { font-size: 11.5px; }
 window.drawer.scale-large .wp-label { font-size: 12.5px; }
 window.drawer.scale-large .seg-label { font-size: 13.5px; }
 window.drawer.scale-large .seg-group button.seg { font-size: 13.5px; padding: 5px 11px; }
+
+/* ---- Tablet v0.6.1 UI kit tokens (`k-*`, zero hardcoded hex colors) ---- */
+.k-card {
+  background: @ba_tile;
+  border: 1px solid alpha(@ba_border, 0.72);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+.k-card.k-quiet {
+  background: @ba_tile;
+  border-color: alpha(@ba_border, 0.72);
+}
+.k-card.k-outline.k-go { border-color: alpha(@ba_go, 0.78); }
+.k-card.k-outline.k-caution { border-color: alpha(@ba_caution, 0.78); }
+.k-card.k-outline.k-burn { border-color: alpha(@ba_burn, 0.78); }
+.k-card.k-outline.k-stop { border-color: alpha(@ba_stop, 0.78); }
+.k-card.k-outline.k-frost { border-color: alpha(@ba_frost, 0.78); }
+
+/* Tint fill strictly <= 0.08 on tile (0 on violet) for Paper/Latte contrast */
+.k-card.k-tint.k-go {
+  border-color: alpha(@ba_go, 0.78);
+  background: mix(@ba_tile, @ba_go, 0.06);
+}
+.k-card.k-tint.k-caution {
+  border-color: alpha(@ba_caution, 0.80);
+  background: mix(@ba_tile, @ba_caution, 0.07);
+}
+.k-card.k-tint.k-burn {
+  border-color: alpha(@ba_burn, 0.80);
+  background: mix(@ba_tile, @ba_burn, 0.07);
+}
+.k-card.k-tint.k-stop {
+  border-color: alpha(@ba_stop, 0.82);
+  background: mix(@ba_tile, @ba_stop, 0.08);
+}
+.k-card.k-tint.k-frost {
+  border-color: alpha(@ba_frost, 0.78);
+  background: mix(@ba_tile, @ba_frost, 0.06);
+}
+.k-card.k-tint.k-violet {
+  border-color: alpha(@ba_violet, 0.78);
+  background: @ba_tile;
+}
+.k-card.k-selected {
+  border-color: @ba_accent;
+  background: mix(@ba_tile, @ba_accent, 0.08);
+}
+
+.k-head { margin-bottom: 2px; }
+.k-label {
+  font-size: 0.84em;
+  font-weight: bold;
+  letter-spacing: 0.6px;
+  color: @ba_dim;
+}
+.k-label.k-go { color: @ba_go; }
+.k-label.k-caution { color: @ba_caution; }
+.k-label.k-burn { color: @ba_burn; }
+.k-label.k-stop { color: @ba_stop; }
+.k-label.k-frost { color: @ba_frost; }
+
+.k-kicker {
+  font-size: 0.82em;
+  font-weight: bold;
+  letter-spacing: 0.7px;
+  color: @ba_dim;
+}
+
+/* em-scaled asymmetric badge padding tuned for PragmataPro Liga */
+.k-badge {
+  font-size: 0.82em;
+  font-weight: bold;
+  padding: 0.24em 0.55em 0.16em 0.55em;
+  border-radius: 999px;
+  border: 1px solid alpha(@ba_border, 0.80);
+  background: @ba_well;
+  color: @ba_fg;
+}
+.k-badge.k-go { color: @ba_go; border-color: alpha(@ba_go, 0.70); background: mix(@ba_well, @ba_go, 0.06); }
+.k-badge.k-caution { color: @ba_caution; border-color: alpha(@ba_caution, 0.72); background: mix(@ba_well, @ba_caution, 0.06); }
+.k-badge.k-burn { color: @ba_burn; border-color: alpha(@ba_burn, 0.72); background: mix(@ba_well, @ba_burn, 0.06); }
+.k-badge.k-stop { color: @ba_stop; border-color: alpha(@ba_stop, 0.75); background: mix(@ba_well, @ba_stop, 0.06); }
+.k-badge.k-frost { color: @ba_frost; border-color: alpha(@ba_frost, 0.72); background: mix(@ba_well, @ba_frost, 0.06); }
+.k-badge.k-idle { color: @ba_dim; border-color: alpha(@ba_border, 0.75); background: @ba_well; }
+
+/* Force outline-only badges inside tinted or selected containers */
+.k-card.k-tint .k-badge,
+.k-card.k-selected .k-badge,
+.k-row.k-burn .k-badge,
+.k-row.k-stop .k-badge,
+.k-row.k-caution .k-badge,
+.portal-modal button.choice-row.selected .k-badge {
+  background: transparent;
+}
+
+/* Chord chip: size lives exclusively on label */
+.k-chord-cap {
+  padding: 0.16em 0.48em;
+  border-radius: 5px;
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.82);
+}
+.k-chord-cap.k-go { border-color: alpha(@ba_go, 0.72); }
+.k-chord-cap.k-caution { border-color: alpha(@ba_caution, 0.75); }
+.k-chord-cap.k-stop { border-color: alpha(@ba_stop, 0.78); }
+.k-chord-cap.k-frost { border-color: alpha(@ba_frost, 0.75); }
+.k-chord-text {
+  font-size: 0.85em;
+  font-weight: bold;
+  color: @ba_bright;
+}
+.k-chord-cap.k-stop .k-chord-text { color: @ba_stop; }
+.k-chord-cap.k-caution .k-chord-text { color: @ba_caution; }
+
+.k-mark-row { padding: 1px 0; }
+.k-mark { font-weight: bold; min-width: 14px; }
+.k-mark.k-go { color: @ba_go; }
+.k-mark.k-caution { color: @ba_caution; }
+.k-mark.k-stop { color: @ba_stop; }
+.k-mark.k-idle { color: @ba_dim; }
+.k-mark-text { color: @ba_fg; font-size: 0.90em; }
+.k-mark-val { font-size: 0.86em; }
+.k-mark-val.k-go { color: @ba_go; }
+.k-mark-val.k-caution { color: @ba_caution; }
+.k-mark-val.k-burn { color: @ba_burn; }
+.k-mark-val.k-stop { color: @ba_stop; }
+.k-mark-val.k-frost { color: @ba_frost; }
+
+.k-detail { font-size: 0.85em; color: @ba_dim; }
+.k-detail.k-go { color: @ba_go; }
+.k-detail.k-caution { color: @ba_caution; }
+.k-detail.k-burn { color: @ba_burn; }
+.k-detail.k-stop { color: @ba_stop; }
+.k-detail.k-frost { color: @ba_frost; }
+
+.k-kv { margin-top: 2px; }
+.k-kv-k { color: @ba_dim; font-size: 0.87em; }
+.k-kv-v { color: @ba_bright; font-size: 0.87em; }
+.k-kv-v.k-go { color: @ba_go; }
+.k-kv-v.k-caution { color: @ba_caution; }
+.k-kv-v.k-burn { color: @ba_burn; }
+.k-kv-v.k-stop { color: @ba_stop; }
+.k-kv-v.k-frost { color: @ba_frost; }
+
+.k-row {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.72);
+  border-radius: 9px;
+  padding: 7px 9px;
+}
+.k-row.k-caution {
+  border-color: alpha(@ba_caution, 0.78);
+  background: mix(@ba_well, @ba_caution, 0.06);
+}
+.k-row.k-burn {
+  border-color: alpha(@ba_burn, 0.78);
+  background: mix(@ba_well, @ba_burn, 0.06);
+}
+.k-row.k-stop {
+  border-color: alpha(@ba_stop, 0.80);
+  background: mix(@ba_well, @ba_stop, 0.07);
+}
+.k-row.k-go {
+  border-color: alpha(@ba_go, 0.65);
+}
+.k-row.k-selected {
+  border-color: @ba_accent;
+  background: mix(@ba_well, @ba_accent, 0.08);
+}
+.k-row-title { font-weight: bold; color: @ba_bright; font-size: 0.92em; }
+.k-row-sub { color: @ba_dim; font-size: 0.84em; }
+
+.k-switch-row { padding: 2px 0; }
+.k-switch-title { font-size: 0.89em; font-weight: bold; }
+.k-sub { font-size: 0.83em; }
+
+.k-scroll-cue {
+  background: linear-gradient(to bottom, alpha(@ba_menu, 0.0), @ba_menu 84%);
+  padding: 14px 0 3px 0;
+}
+.k-scroll-pill {
+  background: @ba_tile;
+  border: 1px solid alpha(@ba_border, 0.75);
+  border-radius: 999px;
+  padding: 0.20em 0.72em 0.14em 0.72em;
+  font-size: 0.81em;
+  color: @ba_dim;
+}
+
+button.flat-chip {
+  background: @ba_tile;
+  border: 1px solid alpha(@ba_border, 0.80);
+  border-radius: 6px;
+  color: @ba_fg;
+  padding: 2px 8px;
+}
+button.flat-chip:hover {
+  border-color: alpha(@ba_accent, 0.65);
+  color: @ba_bright;
+}
+button.flat-chip.k-mini {
+  padding: 0.18em 0.60em 0.14em 0.60em;
+  font-size: 0.84em;
+  font-weight: bold;
+}
+button.flat-chip.k-burn {
+  background: @ba_burn;
+  border-color: @ba_burn;
+  color: @ba_ink;
+}
+button.flat-chip.k-active {
+  background: mix(@ba_tile, @ba_accent, 0.14);
+  border-color: alpha(@ba_accent, 0.78);
+  color: @ba_bright;
+}
+
+/* Focus rings across drawer and portal modals */
+window.drawer button:focus-visible,
+window.drawer switch:focus-visible,
+window.drawer checkbutton:focus-visible,
+window.drawer entry:focus-visible,
+window.portal-dialog button:focus-visible,
+window.portal-dialog switch:focus-visible,
+window.portal-dialog checkbutton:focus-visible,
+window.portal-dialog dropdown > button:focus-visible,
+window.portal-dialog entry:focus-visible {
+  outline: 2px solid @ba_accent;
+  outline-offset: 2px;
+}
+
+/* Standalone Layer-Shell portal modals */
+window.portal-dialog {
+  background: transparent;
+}
+.portal-modal.panel {
+  margin: 28px;
+  padding: 16px 18px;
+  background: @ba_menu;
+  border: 1px solid alpha(@ba_border, 0.90);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px alpha(@ba_ink, 0.45);
+}
+.portal-modal .pm-title {
+  font-size: 1.08em;
+  font-weight: bold;
+  color: @ba_bright;
+}
+.portal-modal .pm-sub {
+  font-size: 0.87em;
+  color: @ba_dim;
+}
+.portal-modal .pm-well {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.78);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+.portal-modal .pm-body {
+  font-size: 0.90em;
+  color: @ba_fg;
+}
+.portal-modal entry.pm-search {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.85);
+  border-radius: 8px;
+  color: @ba_bright;
+  padding: 4px 10px;
+  min-height: 30px;
+}
+.portal-modal button.choice-row {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.72);
+  border-radius: 9px;
+  padding: 7px 10px;
+  color: @ba_fg;
+}
+.portal-modal button.choice-row:hover {
+  border-color: alpha(@ba_accent, 0.60);
+  background: @ba_tile_hover;
+}
+.portal-modal button.choice-row.selected {
+  border-color: @ba_accent;
+  background: mix(@ba_well, @ba_accent, 0.08);
+}
+.portal-modal .actions button {
+  padding: 5px 14px;
+  border-radius: 7px;
+  font-weight: bold;
+}
+.portal-modal .actions button.primary {
+  background: @ba_accent;
+  border: 1px solid @ba_accent;
+  color: @ba_ink;
+}
+.portal-modal .actions button.primary:disabled { opacity: 0.45; }
+.portal-modal .actions button.ghost {
+  background: @ba_tile;
+  border: 1px solid alpha(@ba_border, 0.85);
+  color: @ba_fg;
+}
+.portal-modal checkbutton { color: @ba_fg; font-size: 0.89em; }
+.portal-modal checkbutton check {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.85);
+  border-radius: 4px;
+}
+.portal-modal checkbutton check:checked {
+  background: @ba_accent;
+  border-color: @ba_accent;
+  color: @ba_ink;
+}
+.portal-modal dropdown > button {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.85);
+  border-radius: 8px;
+  color: @ba_bright;
+  padding: 4px 9px;
+}
+.portal-modal dropdown popover contents {
+  background: @ba_menu;
+  border: 1px solid @ba_border;
+  color: @ba_fg;
+}
+.swatch-box {
+  border-radius: 4px;
+  border: 1px solid alpha(@ba_border, 0.80);
+}
+

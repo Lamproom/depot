@@ -21,15 +21,21 @@ pub fn run(cmd: &str, args: &[String]) -> Result<i32> {
             "--tab" => {
                 i += 1;
                 let Some(name) = args.get(i) else {
-                    bail!("--tab requires a name (theme|displays|input|suite)");
+                    bail!("--tab requires a name (theme|displays|input|portals|suite)");
                 };
                 match name.as_str() {
-                    "theme" | "displays" | "input" | "suite" => tab = Some(name.clone()),
-                    other => bail!("unknown tab '{other}' (expected theme|displays|input|suite)"),
+                    "theme" | "displays" | "input" | "portals" | "portal" | "suite" => {
+                        tab = Some(name.clone())
+                    }
+                    other => {
+                        bail!("unknown tab '{other}' (expected theme|displays|input|portals|suite)")
+                    }
                 }
             }
             "-h" | "--help" => {
-                println!("usage: lamproom {cmd} [--tab theme|displays|input|suite] [--center]");
+                println!(
+                    "usage: lamproom {cmd} [--tab theme|displays|input|portals|suite] [--center]"
+                );
                 return Ok(0);
             }
             other => bail!("unknown flag '{other}' for lamproom {cmd}"),

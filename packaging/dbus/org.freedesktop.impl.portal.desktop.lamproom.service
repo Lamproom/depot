@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.lamproom
+Exec=/usr/bin/lamproom-portal
+SystemdService=lamproom-portal.service

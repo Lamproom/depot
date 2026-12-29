@@ -2,6 +2,8 @@
 
 use crate::displays_tab::DisplaysTab;
 use crate::input_tab::InputTab;
+use crate::kit;
+use crate::portals_tab::PortalsTab;
 use crate::suite_tab::SuiteTab;
 use crate::theme_tab::ThemeTab;
 use bar_anchor::Anchor;
@@ -17,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const COMPACT_WIDTH: f64 = 420.0;
+const COMPACT_WIDTH: f64 = 500.0;
 const WIDE_WIDTH: f64 = 740.0;
 const DRAWER_MAX_HEIGHT: f64 = 0.88;
 const DRAWER_GAP: f64 = 8.0;
@@ -27,6 +29,7 @@ pub enum Tab {
     Theme,
     Displays,
     Input,
+    Portals,
     Suite,
 }
 
@@ -36,6 +39,7 @@ impl Tab {
             "theme" | "themes" | "desk" => Some(Self::Theme),
             "display" | "displays" | "monitor" | "monitors" => Some(Self::Displays),
             "input" | "keyboard" | "mouse" => Some(Self::Input),
+            "portal" | "portals" | "xdg" => Some(Self::Portals),
             "suite" | "doctor" | "health" => Some(Self::Suite),
             _ => None,
         }
@@ -46,6 +50,7 @@ impl Tab {
             Self::Theme => "theme",
             Self::Displays => "displays",
             Self::Input => "input",
+            Self::Portals => "portals",
             Self::Suite => "suite",
         }
     }
@@ -53,7 +58,7 @@ impl Tab {
     fn base_width(self) -> f64 {
         match self {
             Self::Theme | Self::Suite => COMPACT_WIDTH,
-            Self::Displays | Self::Input => WIDE_WIDTH,
+            Self::Displays | Self::Input | Self::Portals => WIDE_WIDTH,
         }
     }
 
@@ -72,8 +77,9 @@ impl Tab {
                 ("Enter", "keep"),
                 ("Esc", "revert/close"),
             ],
-            Self::Input => &[("Tab", "fields"), ("Ctrl+1-4", "tabs"), ("Esc", "close")],
-            Self::Suite => &[("Ctrl+1-4", "tabs"), ("Esc", "close")],
+            Self::Input => &[("Tab", "fields"), ("Ctrl+1-5", "tabs"), ("Esc", "close")],
+            Self::Portals => &[("Tab", "controls"), ("Ctrl+1-5", "tabs"), ("Esc", "close")],
+            Self::Suite => &[("Ctrl+1-5", "tabs"), ("Esc", "close")],
         }
     }
 }
@@ -97,7 +103,7 @@ fn style_file() -> Option<PathBuf> {
 }
 
 /// App stylesheet plus generated per-card styles sourced from `bar_anchor::palette`.
-fn app_css() -> String {
+pub fn app_css() -> String {
     let mut css = String::from(include_str!("style.css"));
     for id in ThemeId::ALL {
         let p = Palette::for_theme(id);
@@ -201,6 +207,7 @@ pub struct Board {
     theme_tab: Rc<ThemeTab>,
     displays_tab: Rc<DisplaysTab>,
     input_tab: Rc<InputTab>,
+    portals_tab: Rc<PortalsTab>,
     suite_tab: Rc<SuiteTab>,
     active_tab: Cell<Tab>,
 }
@@ -227,6 +234,7 @@ impl Board {
                 (Tab::Theme, "Theme"),
                 (Tab::Displays, "Displays"),
                 (Tab::Input, "Input"),
+                (Tab::Portals, "Portals"),
                 (Tab::Suite, "Suite"),
             ],
             false,
@@ -260,12 +268,29 @@ impl Board {
                 b.select_tab(Tab::Theme);
             }
         });
-        let input_tab = InputTab::new(shot, mk_sync);
+        let input_tab = InputTab::new(shot, mk_sync.clone());
+        let p_theme_ws = weak_self.clone();
+        let p_suite_ws = weak_self.clone();
+        let portals_tab = PortalsTab::new(
+            shot,
+            mk_sync,
+            move || {
+                if let Some(b) = p_theme_ws.borrow().as_ref().and_then(|w| w.upgrade()) {
+                    b.select_tab(Tab::Theme);
+                }
+            },
+            move || {
+                if let Some(b) = p_suite_ws.borrow().as_ref().and_then(|w| w.upgrade()) {
+                    b.select_tab(Tab::Suite);
+                }
+            },
+        );
         let suite_tab = SuiteTab::new(shot);
 
         stack.add_named(&theme_tab.root, Some(Tab::Theme.as_str()));
         stack.add_named(&displays_tab.root, Some(Tab::Displays.as_str()));
         stack.add_named(&input_tab.root, Some(Tab::Input.as_str()));
+        stack.add_named(&portals_tab.root, Some(Tab::Portals.as_str()));
         stack.add_named(&suite_tab.root, Some(Tab::Suite.as_str()));
 
         let footer = Footer::new();
@@ -285,7 +310,7 @@ impl Board {
             &panel,
             Options {
                 layer: defaults.layer && !shot,
-                plain_size: (init_w as i32 + 24, 620),
+                plain_size: (init_w as i32 + 24, 720),
                 join_drawers: !shot && std::env::var_os("BAR_ANCHOR_RUNTIME_DIR").is_none(),
                 width: init_w,
                 max_height: DRAWER_MAX_HEIGHT,
@@ -294,6 +319,7 @@ impl Board {
             },
         );
         bar_anchor::look::install(drawer.window(), "lamproom", &app_css(), style_file());
+        portals_tab.bind_window(drawer.window().upcast_ref());
 
         let board = Rc::new(Self {
             drawer,
@@ -306,6 +332,7 @@ impl Board {
             theme_tab,
             displays_tab,
             input_tab,
+            portals_tab,
             suite_tab,
             active_tab: Cell::new(initial_tab),
         });
@@ -339,7 +366,8 @@ impl Board {
                     gdk::Key::_1 | gdk::Key::KP_1 => Some(Tab::Theme),
                     gdk::Key::_2 | gdk::Key::KP_2 => Some(Tab::Displays),
                     gdk::Key::_3 | gdk::Key::KP_3 => Some(Tab::Input),
-                    gdk::Key::_4 | gdk::Key::KP_4 => Some(Tab::Suite),
+                    gdk::Key::_4 | gdk::Key::KP_4 => Some(Tab::Portals),
+                    gdk::Key::_5 | gdk::Key::KP_5 => Some(Tab::Suite),
                     _ => None,
                 };
                 if let Some(t) = target {
@@ -403,6 +431,12 @@ impl Board {
             return glib::Propagation::Stop;
         }
 
+        if matches!(press.key, gdk::Key::Return | gdk::Key::KP_Enter)
+            && kit::focus_in_activatable(self.drawer.window().upcast_ref())
+        {
+            return glib::Propagation::Proceed;
+        }
+
         match self.active_tab.get() {
             Tab::Theme => {
                 if let Some(ch) = press.letter()
@@ -416,7 +450,7 @@ impl Board {
                     return glib::Propagation::Stop;
                 }
             }
-            Tab::Input | Tab::Suite => {}
+            Tab::Input | Tab::Portals | Tab::Suite => {}
         }
         glib::Propagation::Proceed
     }
@@ -433,6 +467,7 @@ impl Board {
             Tab::Theme => self.theme_tab.refresh(),
             Tab::Displays => self.displays_tab.sync_external(),
             Tab::Input => self.input_tab.sync_external(),
+            Tab::Portals => self.portals_tab.refresh(),
             Tab::Suite => self.suite_tab.refresh(),
         }
         self.sync_header_and_badges();
@@ -495,6 +530,7 @@ impl Board {
         self.theme_tab.refresh();
         self.displays_tab.refresh();
         self.input_tab.refresh();
+        self.portals_tab.refresh();
         self.suite_tab.refresh();
         self.displays_tab.redraw_canvas();
         self.input_tab.redraw_charts();
@@ -505,6 +541,7 @@ impl Board {
         self.theme_tab.refresh();
         self.displays_tab.sync_external();
         self.input_tab.sync_external();
+        self.portals_tab.refresh();
         self.suite_tab.refresh();
         self.displays_tab.redraw_canvas();
         self.input_tab.redraw_charts();
@@ -558,6 +595,8 @@ impl Board {
         );
         self.tabs
             .set_badge(Tab::Input, None, self.input_tab.has_alert());
+        self.tabs
+            .set_badge(Tab::Portals, None, self.portals_tab.has_alert());
         self.icon_area.queue_draw();
     }
 
@@ -586,6 +625,8 @@ mod tests {
         assert_eq!(Tab::parse("monitor"), Some(Tab::Displays));
         assert_eq!(Tab::parse("input"), Some(Tab::Input));
         assert_eq!(Tab::parse("keyboard"), Some(Tab::Input));
+        assert_eq!(Tab::parse("portals"), Some(Tab::Portals));
+        assert_eq!(Tab::parse("portal"), Some(Tab::Portals));
         assert_eq!(Tab::parse("suite"), Some(Tab::Suite));
         assert_eq!(Tab::parse("health"), Some(Tab::Suite));
         assert_eq!(Tab::parse("bad"), None);

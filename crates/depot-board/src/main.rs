@@ -9,7 +9,13 @@ mod drawer;
 #[cfg(target_os = "linux")]
 mod input_tab;
 #[cfg(target_os = "linux")]
+mod kit;
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod portal_dialogs;
+#[cfg(target_os = "linux")]
+mod portals_tab;
 #[cfg(target_os = "linux")]
 use depot_core::prefs;
 #[cfg(target_os = "linux")]

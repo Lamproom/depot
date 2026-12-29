@@ -17,6 +17,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 async-channel.workspace = true
 bar-anchor = { workspace = true, features = ["gtk"] }
+depot-core = { path = "../depot-core" }
 # The Stream trait, to read zbus's signal stream one at a time.
 futures-core = "0.3"
 gtk.workspace = true

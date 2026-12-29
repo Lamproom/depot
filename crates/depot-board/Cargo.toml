@@ -20,5 +20,6 @@ bar-anchor = { workspace = true, features = ["gtk"] }
 depot-core = { path = "../depot-core" }
 depot-hw = { path = "../depot-hw" }
 gtk.workspace = true
+gtk4-layer-shell = "0.8"
 serde.workspace = true
 serde_json.workspace = true

@@ -13,6 +13,7 @@ use crate::queue::{Begin, Cancel, Queue, Refusal};
 use async_channel::Sender;
 use bar_anchor::config::Config;
 use bar_anchor::{look, palette, widgets};
+use depot_core::text::clean;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -59,22 +60,6 @@ pub struct Request {
 impl Request {
     fn answer(&self, answer: Answer) {
         let _ = self.reply.try_send(answer);
-    }
-}
-
-/// Text from another process, made safe to show: one line, no control or
-/// text-direction characters, and at most `max` characters.
-fn clean(text: &str, max: usize) -> String {
-    let hidden = |c: &char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-    let spaced: String = text
-        .chars()
-        .filter(|c| !hidden(c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(max) {
-        Some((end, _)) => format!("{}...", &line[..end]),
-        None => line,
     }
 }
 

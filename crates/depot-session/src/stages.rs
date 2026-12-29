@@ -704,6 +704,15 @@ pub fn stage2_wait() -> Result<i32> {
         let _ = util::systemctl_user_quiet(&["start", "--no-block", "lamproom-polkit.service"]);
         wave1.push(("lamproom-polkit.service", None));
     }
+    if should_start_service(&profile, "lamproom-portal.service")
+        && util::unit_is_enabled("lamproom-portal.service")
+    {
+        let _ = util::systemctl_user_quiet(&["start", "--no-block", "lamproom-portal.service"]);
+        wave1.push((
+            "lamproom-portal.service",
+            Some("lamproom/portal.sock".into()),
+        ));
+    }
     let wp_mode = resolve_wallpaper_mode_live();
     if profile.wallpaper {
         match wp_mode {

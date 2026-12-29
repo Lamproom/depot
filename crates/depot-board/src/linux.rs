@@ -7,6 +7,9 @@ use bar_anchor::config;
 use bar_anchor::control::{self, Claim};
 use bar_anchor::palette;
 use bar_anchor::{Anchor, boot};
+use depot_core::portal::{
+    portal_config_path, portal_grants_path, portal_status_path, portals_conf_path,
+};
 use depot_hw::model::{hardware_config_path, hw_status_path, pending_display_path};
 use gtk::prelude::*;
 use serde::Deserialize;
@@ -29,6 +32,8 @@ struct CliOpts {
     anchor: Option<Anchor>,
     shot: Option<String>,
     tab: Option<Tab>,
+    portal_dialog: Option<String>,
+    fixture: Option<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
@@ -40,15 +45,31 @@ fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
         anchor: None,
         shot: None,
         tab: None,
+        portal_dialog: None,
+        fixture: None,
     };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "lamproom-board [--tab theme|displays|input|suite] [--anchor <json>] [--shot <out.png>]"
+                    "lamproom-board [--tab theme|displays|input|portals|suite] [--anchor <json>] [--portal-dialog <kind>] [--fixture <path.json>] [--shot <out.png>]"
                 );
                 return Err(0);
+            }
+            "--portal-dialog" => {
+                i += 1;
+                let Some(kind) = args.get(i).filter(|a| !a.starts_with('-')) else {
+                    return usage("--portal-dialog needs a dialog kind");
+                };
+                opts.portal_dialog = Some(kind.clone());
+            }
+            "--fixture" => {
+                i += 1;
+                let Some(path) = args.get(i).filter(|a| !a.starts_with('-')) else {
+                    return usage("--fixture needs a JSON file path");
+                };
+                opts.fixture = Some(path.clone());
             }
             "--tab" => {
                 i += 1;
@@ -100,6 +121,10 @@ fn watched_files() -> Vec<PathBuf> {
         hardware_config_path(),
         Some(pending_display_path()),
         Some(hw_status_path()),
+        portal_config_path(),
+        portal_grants_path(),
+        Some(portal_status_path()),
+        portals_conf_path(),
     ]
     .into_iter()
     .flatten()
@@ -117,10 +142,20 @@ pub fn run() -> i32 {
         return 0;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let CliOpts { anchor, shot, tab } = match parse_args(&args) {
+    let CliOpts {
+        anchor,
+        shot,
+        tab,
+        portal_dialog,
+        fixture,
+    } = match parse_args(&args) {
         Ok(o) => o,
         Err(code) => return code,
     };
+
+    if let Some(kind) = portal_dialog {
+        return crate::portal_dialogs::run(&kind, fixture, shot);
+    }
 
     let rt = runtime_dir();
     let server = if shot.is_some() {

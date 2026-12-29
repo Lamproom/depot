@@ -38,6 +38,7 @@ pub struct SuiteTab {
     profile_val: gtk::Label,
     watch_val: gtk::Label,
     polkit_val: gtk::Label,
+    portal_val: gtk::Label,
     conflicts_val: gtk::Label,
     doctor_btn: gtk::Button,
     doctor_meta: gtk::Label,
@@ -61,11 +62,13 @@ impl SuiteTab {
         let (r_prof, profile_val) = kv_row("Display profile", "none");
         let (r_watch, watch_val) = kv_row("Hotplug watch", "off");
         let (r_polkit, polkit_val) = kv_row("Polkit agent", "off");
+        let (r_portal, portal_val) = kv_row("Portal daemon", "off");
         let (r_conf, conflicts_val) = kv_row("Config conflicts", "0");
         overview.append(&r_comp);
         overview.append(&r_prof);
         overview.append(&r_watch);
         overview.append(&r_polkit);
+        overview.append(&r_portal);
         overview.append(&r_conf);
 
         let doc_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -120,6 +123,7 @@ impl SuiteTab {
             profile_val,
             watch_val,
             polkit_val,
+            portal_val,
             conflicts_val,
             doctor_btn,
             doctor_meta,
@@ -213,6 +217,17 @@ impl SuiteTab {
         set_status(
             &self.polkit_val,
             match polkit.as_str() {
+                "active" => Status::Go,
+                "failed" => Status::Stop,
+                _ => Status::Idle,
+            },
+        );
+
+        let portal = unit_state("lamproom-portal.service");
+        self.portal_val.set_text(&portal);
+        set_status(
+            &self.portal_val,
+            match portal.as_str() {
                 "active" => Status::Go,
                 "failed" => Status::Stop,
                 _ => Status::Idle,

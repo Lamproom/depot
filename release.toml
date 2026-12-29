@@ -1,7 +1,7 @@
 name = "depot"
-bins = ["lamproom", "lamproom-board", "lamproom-polkit", "lamproom-session"]
-build_args = ["-p", "depot", "-p", "depot-board", "-p", "depot-polkit", "-p", "depot-session"]
-linux_include = ["packaging/systemd", "packaging/wayland-sessions"]
+bins = ["lamproom", "lamproom-board", "lamproom-polkit", "lamproom-portal", "lamproom-session"]
+build_args = ["-p", "depot", "-p", "depot-board", "-p", "depot-polkit", "-p", "depot-portal", "-p", "depot-session"]
+linux_include = ["packaging/systemd", "packaging/wayland-sessions", "packaging/dbus", "packaging/portal"]
 windows_bins = ["lamproom"]
 windows_build_args = ["-p", "depot"]
 windows_archive = "zip"

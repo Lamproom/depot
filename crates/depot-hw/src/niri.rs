@@ -15,11 +15,32 @@ use std::process::Command;
 
 pub const DISPLAYS_FILE: &str = "niri-displays.kdl";
 pub const INPUT_FILE: &str = "niri-input.kdl";
+pub const SHORTCUTS_FILE: &str = "niri-shortcuts.kdl";
 
 pub const INCLUDE_DISPLAYS_LINE: &str =
     r#"include optional=true "~/.local/state/lamproom/compositor/niri-displays.kdl""#;
 pub const INCLUDE_INPUT_LINE: &str =
     r#"include optional=true "~/.local/state/lamproom/compositor/niri-input.kdl""#;
+pub const INCLUDE_SHORTCUTS_LINE: &str =
+    r#"include optional=true "~/.local/state/lamproom/compositor/niri-shortcuts.kdl""#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExistingBind {
+    pub chord: String,
+    pub canonical: String,
+    pub file: PathBuf,
+    pub line: usize,
+    pub title: Option<String>,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedShortcutBind {
+    pub app_id: String,
+    pub shortcut_id: String,
+    pub description: String,
+    pub chord: String,
+}
 
 pub struct NiriBackend;
 
@@ -207,7 +228,15 @@ impl CompositorBackend for NiriBackend {
                 )
             })
             .unwrap_or_else(|| INCLUDE_INPUT_LINE.into());
-        format!("{disp}\n{inp}\n")
+        let sc = shortcuts_dropin_path()
+            .map(|p| {
+                format!(
+                    r#"include optional=true "{}""#,
+                    escape_kdl(&crate::model::shorten_home(&p))
+                )
+            })
+            .unwrap_or_else(|| INCLUDE_SHORTCUTS_LINE.into());
+        format!("{disp}\n{inp}\n{sc}\n")
     }
 }
 
@@ -568,12 +597,233 @@ fn escape_kdl(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+pub fn shortcuts_dropin_path() -> Option<PathBuf> {
+    compositor_state_dir().map(|d| d.join(SHORTCUTS_FILE))
+}
+
+pub fn shortcuts_include_line() -> String {
+    shortcuts_dropin_path()
+        .map(|p| {
+            format!(
+                r#"include optional=true "{}""#,
+                escape_kdl(&crate::model::shorten_home(&p))
+            )
+        })
+        .unwrap_or_else(|| INCLUDE_SHORTCUTS_LINE.into())
+}
+
+pub fn main_config_path() -> Option<PathBuf> {
+    NiriBackend::config_path()
+}
+
+pub fn has_shortcuts_include(path: &Path) -> bool {
+    let mut visited = std::collections::BTreeSet::new();
+    has_shortcuts_include_recursive(path, &mut visited)
+}
+
+fn has_shortcuts_include_recursive(
+    path: &Path,
+    visited: &mut std::collections::BTreeSet<PathBuf>,
+) -> bool {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut depth: i32 = 0;
+    for line in raw.lines() {
+        let code = strip_line_comment(line).trim();
+        if code.is_empty() {
+            continue;
+        }
+        if depth == 0
+            && (code.starts_with("include ") || code.starts_with("include\""))
+            && let Some(inc) = first_quoted(code)
+        {
+            if inc == SHORTCUTS_FILE || inc.ends_with(&format!("/{SHORTCUTS_FILE}")) {
+                return true;
+            }
+            let target = expand_include_path(&inc, base_dir);
+            if target.is_file() && has_shortcuts_include_recursive(&target, visited) {
+                return true;
+            }
+        }
+        depth += brace_delta(code);
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+    false
+}
+
+/// Scans `config.kdl` (and included files, explicitly skipping `niri-shortcuts.kdl`)
+/// for existing user keybinds so `GlobalShortcuts` protects them from hijacking.
+pub fn parse_binds_file(path: &Path) -> Vec<ExistingBind> {
+    let mut out = Vec::new();
+    let mut visited = std::collections::BTreeSet::new();
+    scan_binds_recursive(path, &mut visited, &mut out);
+    out
+}
+
+fn scan_binds_recursive(
+    path: &Path,
+    visited: &mut std::collections::BTreeSet<PathBuf>,
+    out: &mut Vec<ExistingBind>,
+) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let cleaned = strip_block_comments(&raw);
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut depth: i32 = 0;
+    let mut binds_depth: Option<i32> = None;
+
+    for (idx, line) in cleaned.lines().enumerate() {
+        let lineno = idx + 1;
+        let code = strip_line_comment(line).trim();
+        if code.is_empty() {
+            continue;
+        }
+        if depth == 0
+            && (code.starts_with("include ") || code.starts_with("include\""))
+            && let Some(inc) = first_quoted(code)
+            && inc != SHORTCUTS_FILE
+            && !inc.ends_with(&format!("/{SHORTCUTS_FILE}"))
+            && inc != DISPLAYS_FILE
+            && !inc.ends_with(&format!("/{DISPLAYS_FILE}"))
+            && inc != INPUT_FILE
+            && !inc.ends_with(&format!("/{INPUT_FILE}"))
+        {
+            let target = expand_include_path(&inc, base_dir);
+            if target.is_file() {
+                scan_binds_recursive(&target, visited, out);
+            }
+        } else if depth == 0
+            && (code == "binds" || code.starts_with("binds ") || code.starts_with("binds{"))
+            && code.contains('{')
+        {
+            binds_depth = Some(1);
+        } else if binds_depth == Some(depth)
+            && !code.starts_with('}')
+            && let Some(bind) = parse_single_bind_line(code, path, lineno)
+        {
+            out.push(bind);
+        }
+
+        let delta = brace_delta(code);
+        depth = (depth + delta).max(0);
+        if let Some(bd) = binds_depth
+            && depth < bd
+        {
+            binds_depth = None;
+        }
+    }
+}
+
+fn parse_single_bind_line(code: &str, file: &Path, line: usize) -> Option<ExistingBind> {
+    let token = code.split_whitespace().next()?;
+    let chord = token.trim_end_matches('{');
+    let canonical = depot_core::portal::chord::canonicalize_niri_chord(chord)?;
+    let title = code.find("hotkey-overlay-title=").and_then(|pos| {
+        let rest = &code[pos..];
+        first_quoted(rest)
+    });
+    let action = code
+        .find('{')
+        .map(|pos| {
+            let body = &code[pos + 1..];
+            let end = body.rfind('}').unwrap_or(body.len());
+            body[..end].trim().trim_end_matches(';').trim().to_owned()
+        })
+        .unwrap_or_default();
+    Some(ExistingBind {
+        chord: chord.to_owned(),
+        canonical,
+        file: file.to_path_buf(),
+        line,
+        title,
+        action,
+    })
+}
+
+/// Compiles approved GlobalShortcuts into a validated Niri KDL drop-in.
+pub fn compile_shortcuts_kdl(binds: &[ManagedShortcutBind]) -> Result<String> {
+    let mut out = String::from(
+        "// Managed by Depot (lamproom-portal GlobalShortcuts). Do not edit by hand.\n",
+    );
+    if binds.is_empty() {
+        return Ok(out);
+    }
+    out.push_str("\nbinds {\n");
+    let mut seen_chords = std::collections::HashSet::new();
+    for b in binds {
+        if !depot_core::portal::is_safe_id(&b.app_id) {
+            bail!("unsafe app_id for shortcut KDL: {:?}", b.app_id);
+        }
+        if !depot_core::portal::is_safe_id(&b.shortcut_id) {
+            bail!("unsafe shortcut_id for shortcut KDL: {:?}", b.shortcut_id);
+        }
+        let chord = depot_core::portal::chord::canonicalize_niri_chord(&b.chord)
+            .ok_or_else(|| anyhow!("invalid shortcut chord: {:?}", b.chord))?;
+        if !seen_chords.insert(chord.to_ascii_lowercase()) {
+            bail!("duplicate shortcut chord in KDL drop-in: {chord}");
+        }
+        let desc = depot_core::text::clean(&b.description, 80);
+        let title = if desc.is_empty() {
+            depot_core::text::clean(&format!("{}: {}", b.app_id, b.shortcut_id), 100)
+        } else {
+            depot_core::text::clean(&format!("{}: {desc}", b.app_id), 100)
+        };
+        out.push_str(&format!(
+            "    {chord} repeat=false hotkey-overlay-title=\"{}\" {{ spawn \"lamproom\" \"portal\" \"trigger\" \"{}\" \"{}\"; }}\n",
+            escape_kdl(&title),
+            escape_kdl(&b.app_id),
+            escape_kdl(&b.shortcut_id),
+        ));
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+pub fn validate_candidate_shortcuts(kdl: &str, main_config: Option<&Path>) -> Result<()> {
+    validate_candidate_dropin_named(kdl, SHORTCUTS_FILE, main_config)
+}
+
+pub fn validate_and_write_shortcuts(binds: &[ManagedShortcutBind]) -> Result<PathBuf> {
+    let path = shortcuts_dropin_path()
+        .ok_or_else(|| anyhow!("cannot determine niri shortcuts drop-in path"))?;
+    let kdl = compile_shortcuts_kdl(binds)?;
+    validate_candidate_shortcuts(&kdl, NiriBackend::config_path().as_deref())?;
+    write_atomic_preserving_symlink(&path, kdl.as_bytes())?;
+    Ok(path)
+}
+
 /// Validates a candidate drop-in KDL file standalone and (when `config.kdl`
 /// exists) inside a staged copy of `config.kdl` so cross-file conflicts fail
 /// before anything touches disk.
 pub fn validate_candidate_dropin(
     kdl: &str,
     is_displays: bool,
+    main_config: Option<&Path>,
+) -> Result<()> {
+    let dropin_name = if is_displays {
+        DISPLAYS_FILE
+    } else {
+        INPUT_FILE
+    };
+    validate_candidate_dropin_named(kdl, dropin_name, main_config)
+}
+
+fn validate_candidate_dropin_named(
+    kdl: &str,
+    dropin_name: &str,
     main_config: Option<&Path>,
 ) -> Result<()> {
     if !niri_cli_available() {
@@ -587,11 +837,6 @@ pub fn validate_candidate_dropin(
         crate::model::now_epoch_ms()
     ));
     std::fs::create_dir_all(&dir)?;
-    let dropin_name = if is_displays {
-        DISPLAYS_FILE
-    } else {
-        INPUT_FILE
-    };
     let dropin_path = dir.join(dropin_name);
     std::fs::write(&dropin_path, kdl.as_bytes())?;
 
@@ -1434,5 +1679,76 @@ input {
         })));
         let actions_off = output_ipc_actions_for(&off_rule, false);
         assert!(!actions_off.iter().any(|a| a.get("Vrr").is_some()));
+    }
+
+    #[test]
+    fn parses_binds_skips_managed_shortcuts_and_compiles_valid_kdl() {
+        let dir = std::env::temp_dir().join(format!("depot-niri-binds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let managed = dir.join(SHORTCUTS_FILE);
+        std::fs::write(
+            &managed,
+            "binds {\n    Ctrl+Shift+M { spawn \"lamproom\" \"portal\" \"trigger\" \"obs\" \"mute\"; }\n}\n",
+        )
+        .unwrap();
+
+        let extra = dir.join("extra-binds.kdl");
+        std::fs::write(
+            &extra,
+            "binds {\n    XF86Tools repeat=false hotkey-overlay-title=\"Dictate\" { spawn \"logbook\" \"dictate\" \"start\"; }\n}\n",
+        )
+        .unwrap();
+
+        let main = dir.join("config.kdl");
+        std::fs::write(
+            &main,
+            format!(
+                r#"include "extra-binds.kdl"
+include optional=true "{SHORTCUTS_FILE}"
+binds {{
+    Mod+Q hotkey-overlay-title="Close window" {{ close-window; }}
+    /* Mod+W {{ close-window; }} */
+    // Mod+E {{ close-window; }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+
+        assert!(has_shortcuts_include(&main));
+        let binds = parse_binds_file(&main);
+        assert_eq!(binds.len(), 2);
+        assert!(
+            binds
+                .iter()
+                .any(|b| b.canonical == "Super+Q" && b.title.as_deref() == Some("Close window"))
+        );
+        assert!(binds.iter().any(|b| b.canonical == "XF86Tools"));
+        assert!(!binds.iter().any(|b| b.canonical == "Ctrl+Shift+M"));
+
+        let kdl = compile_shortcuts_kdl(&[ManagedShortcutBind {
+            app_id: "com.obsproject.Studio".into(),
+            shortcut_id: "toggle_mute".into(),
+            description: "Toggle\u{202e} \"Mute\"".into(),
+            chord: "ctrl+shift+m".into(),
+        }])
+        .unwrap();
+        assert!(kdl.contains("Ctrl+Shift+M repeat=false"));
+        assert!(kdl.contains(
+            "spawn \"lamproom\" \"portal\" \"trigger\" \"com.obsproject.Studio\" \"toggle_mute\";"
+        ));
+        validate_candidate_shortcuts(&kdl, Some(&main)).unwrap();
+
+        let bad = compile_shortcuts_kdl(&[ManagedShortcutBind {
+            app_id: "bad app\"id".into(),
+            shortcut_id: "ok".into(),
+            description: "x".into(),
+            chord: "Ctrl+M".into(),
+        }]);
+        assert!(bad.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

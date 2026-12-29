@@ -345,12 +345,15 @@ fn run_shared_checks() -> Vec<Check> {
         let polkit_h = scope.spawn(check_polkit);
 
         #[cfg(target_os = "linux")]
+        let portal_h = scope.spawn(check_portals);
+
+        #[cfg(target_os = "linux")]
         let session_h = scope.spawn(check_session_health);
 
         #[cfg(target_os = "linux")]
         let hw_h = scope.spawn(check_hardware);
 
-        let mut out = Vec::with_capacity(13);
+        let mut out = Vec::with_capacity(14);
         out.push(comp_h.join().expect("compositor check panicked"));
         out.extend(proc_h.join().expect("proc check panicked"));
         if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
@@ -366,6 +369,8 @@ fn run_shared_checks() -> Vec<Check> {
         }
         #[cfg(target_os = "linux")]
         out.push(polkit_h.join().expect("polkit check panicked"));
+        #[cfg(target_os = "linux")]
+        out.push(portal_h.join().expect("portal check panicked"));
         #[cfg(target_os = "linux")]
         out.extend(session_h.join().expect("session check panicked"));
         #[cfg(target_os = "linux")]
@@ -553,6 +558,122 @@ fn check_polkit() -> Check {
             format!("{UNIT} is off; `systemctl --user enable --now {UNIT}` turns it on"),
         ),
     }
+}
+
+/// Checks `lamproom-portal`, `niri-portals.conf` routing, live `Settings`
+/// parity, and `niri-shortcuts.kdl` validity/include when shortcut grants exist.
+#[cfg(target_os = "linux")]
+fn check_portals() -> Check {
+    use depot_core::portal::{PortalGrants, PortalStatus, PortalsConf};
+
+    const BINARY: &str = "lamproom-portal";
+    const UNIT: &str = "lamproom-portal.service";
+    let check = |level, detail: String| Check {
+        name: "portals".into(),
+        level,
+        detail,
+    };
+    if proc::find_in_path(BINARY).is_none() {
+        return check(Level::Info, format!("{BINARY} is not installed"));
+    }
+    let units = proc::query_user_units(&[UNIT]);
+    let unit = units.get(UNIT);
+    match unit.and_then(|u| u.active_state.as_deref()) {
+        Some("failed") => {
+            return check(
+                Level::Fail,
+                format!("{UNIT} failed; see `journalctl --user -u {UNIT}`"),
+            );
+        }
+        Some("active") => {}
+        _ if unit.is_some_and(|u| u.is_enabled()) => {
+            return check(Level::Warn, format!("{UNIT} is enabled but not running"));
+        }
+        _ => {
+            return check(
+                Level::Info,
+                format!("{UNIT} is off; `systemctl --user enable --now {UNIT}` turns it on"),
+            );
+        }
+    }
+
+    let Some(conf) = PortalsConf::load() else {
+        return check(
+            Level::Warn,
+            "lamproom-portal active, but no niri-portals.conf found".into(),
+        );
+    };
+    let settings_route = conf.effective_backend("Settings");
+    if settings_route.first().map(String::as_str) != Some("lamproom") {
+        return check(
+            Level::Warn,
+            format!(
+                "Settings portal routed to {} (expected lamproom)",
+                settings_route.join(";")
+            ),
+        );
+    }
+
+    let st = PortalStatus::load();
+    if !st.shortcuts_kdl_valid
+        && let Some(err) = st.shortcuts_error.as_deref()
+    {
+        return check(Level::Fail, format!("niri-shortcuts.kdl invalid: {err}"));
+    }
+    let grants = PortalGrants::load();
+    if !grants.shortcuts.is_empty() && !st.shortcuts_include_present {
+        return check(
+            Level::Warn,
+            format!(
+                "add `{}` to config.kdl for GlobalShortcuts",
+                depot_hw::niri::shortcuts_include_line()
+            ),
+        );
+    }
+
+    // Quick parity probe against frontend Settings portal when busctl is present.
+    if proc::find_in_path("busctl").is_some()
+        && let Ok((0, out)) = run_with_timeout(
+            &[
+                "busctl",
+                "--user",
+                "call",
+                "org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                "ReadOne",
+                "ss",
+                "org.freedesktop.appearance",
+                "color-scheme",
+            ],
+            Duration::from_millis(800),
+        )
+    {
+        let want = if palette::active_theme().is_light() {
+            "u 2"
+        } else {
+            "u 1"
+        };
+        if !out.contains(want) {
+            return check(
+                Level::Warn,
+                format!(
+                    "Settings color-scheme mismatch (expected {want}, got {})",
+                    out.trim()
+                ),
+            );
+        }
+    }
+
+    check(
+        Level::Ok,
+        format!(
+            "lamproom-portal active (theme={}, {} holds, {} shortcuts)",
+            palette::active_theme().as_str(),
+            st.active_inhibits.len(),
+            st.shortcuts_count
+        ),
+    )
 }
 
 fn check_app(spec: &'static AppSpec, fast: bool, timeout: Duration) -> AppCheck {

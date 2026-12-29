@@ -159,6 +159,22 @@ pub fn reload_cli(args: &[String]) -> Result<i32> {
         );
     }
 
+    // Check lamproom-portal.service if stale.
+    if filter_app.is_none()
+        && (all || portal_exe_deleted())
+        && util::unit_is_active("lamproom-portal.service")
+    {
+        restart_unit_or_record(
+            &mut report,
+            "lamproom-portal",
+            "lamproom-portal.service",
+            Some("lamproom/portal.sock"),
+            rt.as_deref(),
+            1,
+            dry_run,
+        );
+    }
+
     // Check daypress.service if stale (outside bar_anchor::catalog service field).
     if (filter_app.as_deref() == Some("daypress")
         || (filter_app.is_none() && (all || stale_ids.contains("daypress"))))
@@ -497,6 +513,14 @@ fn layover_lock_active() -> bool {
 }
 
 fn polkit_exe_deleted() -> bool {
+    named_exe_deleted("lamproom-polkit")
+}
+
+fn portal_exe_deleted() -> bool {
+    named_exe_deleted("lamproom-portal")
+}
+
+fn named_exe_deleted(target: &str) -> bool {
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -505,7 +529,7 @@ fn polkit_exe_deleted() -> bool {
         let Ok(comm) = std::fs::read_to_string(dir.join("comm")) else {
             continue;
         };
-        if comm.trim() == "lamproom-polkit"
+        if comm.trim() == target
             && std::fs::read_link(dir.join("exe"))
                 .ok()
                 .is_some_and(|p| p.to_string_lossy().ends_with(" (deleted)"))

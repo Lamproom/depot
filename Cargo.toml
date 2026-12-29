@@ -7,10 +7,11 @@ members = [
   "crates/depot-session",
   "crates/depot-board",
   "crates/depot-polkit",
+  "crates/depot-portal",
 ]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"

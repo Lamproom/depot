@@ -1,0 +1,16 @@
+[Unit]
+Description=Lamproom XDG Desktop Portal backend (Settings, AppChooser, Access, Inhibit, GlobalShortcuts)
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.lamproom
+ExecStart=/usr/bin/lamproom-portal
+Restart=on-failure
+RestartSec=2
+Slice=session-lamproom.slice
+
+[Install]
+WantedBy=graphical-session.target

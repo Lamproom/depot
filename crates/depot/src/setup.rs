@@ -80,6 +80,22 @@ pub fn run(args: &[String]) -> Result<i32> {
     }
 
     #[cfg(target_os = "linux")]
+    if proc::find_in_path("lamproom-portal").is_some() {
+        let conf_ok = depot_core::portal::PortalsConf::load().is_some_and(|c| {
+            c.effective_backend("Settings").first().map(String::as_str) == Some("lamproom")
+        });
+        if !conf_ok {
+            manual_hints.push((
+                "Portals",
+                "set org.freedesktop.impl.portal.Settings=lamproom in ~/.config/xdg-desktop-portal/niri-portals.conf",
+            ));
+        }
+        manual_hints.push((
+            "Portal unit",
+            "systemctl --user enable --now lamproom-portal.service",
+        ));
+    }
+    #[cfg(target_os = "linux")]
     if proc::find_in_path("lamproom-session").is_some() {
         manual_hints.push(("Session", "lamproom session setup --apply"));
     }

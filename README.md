@@ -18,10 +18,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
 
-Meta-CLI and Workbench control lamp for the [Lamproom](https://github.com/Lamproom) suite. Wraps `bar-anchor`'s shared app catalog and 8 WCAG-verified palettes plus a zero-GTK display/input backend (`depot-hw`) into one CLI (`lamproom`) and a 4-tab Linux GTK4 layer-shell workbench drawer (`lamproom-board`). It also ships the suite's Polkit password dialog (`lamproom-polkit`):
+Meta-CLI and Workbench control lamp for the [Lamproom](https://github.com/Lamproom) suite. Wraps `bar-anchor`'s shared app catalog and 8 WCAG-verified palettes plus a zero-GTK display/input backend (`depot-hw`) into one CLI (`lamproom`) and a 5-tab Linux GTK4 layer-shell workbench drawer (`lamproom-board`). It also ships the suite's Polkit password dialog (`lamproom-polkit`) and XDG Desktop Portal backend (`lamproom-portal`):
 
 - `lamproom bar`: emits a Waybar/Gantry JSON stream for the Depot lamp watching `theme.json` and `hw-status.json` (fallback gear glyph, quiet in dark/light, amber countdown during a display revert test, red `err` on config conflict or validation failure).
-- `lamproom toggle [--center] [--tab theme|displays|input|suite]`: opens or closes `lamproom-board`, switching between compact (`420px`) `Theme`/`Suite` tabs and wide (`740px`) `Displays`/`Input` tabs.
+- `lamproom toggle [--center] [--tab theme|displays|input|portals|suite]`: opens or closes `lamproom-board`, switching between compact (`420px`) `Theme`/`Suite` tabs and wide (`740px`) `Displays`/`Input`/`Portals` tabs.
+- `lamproom portal status|grants|revoke|release|trigger|doctor`: manages `lamproom-portal` (`Settings`, `AppChooser`, `Access`, `Inhibit`, `GlobalShortcuts`), persisted shortcut grants, active inhibits, and routing checks.
 - `lamproom display list|init|apply|confirm|revert|profile|watch`: inspects connected monitors, captures profiles into `~/.config/lamproom/hardware.toml`, compiles git-clean compositor drop-ins under `$XDG_STATE_HOME/lamproom/compositor/`, guards transient mode changes with an out-of-process 15-second rollback watchdog, and optionally watches hotplug events (`lamproom-display.service`).
 - `lamproom input show|init|set|apply|conflicts`: manages XKB keyboard layout/options, repeat delay and rate, NumLock, per-device pointer/touchpad libinput settings, focus-follows-mouse policy, and inline compositor config conflict detection.
 - `lamproom doctor [--json] [--fast] [--app <id>]`: runs shared checks once (compositor, bar host, deleted binaries after upgrades, duplicate `<app> bar` streams, `~/.local/bin` shadowing `/usr/bin`, theme sync, stale drawer sockets, failed user units, Polkit agent, and display/input drop-in validation) and fans out per-app `doctor` checks in parallel.
@@ -62,6 +63,7 @@ Display profiles and input policy live in `~/.config/lamproom/hardware.toml` (`L
 ```kdl
 include optional=true "~/.local/state/lamproom/compositor/niri-displays.kdl"
 include optional=true "~/.local/state/lamproom/compositor/niri-input.kdl"
+include optional=true "~/.local/state/lamproom/compositor/niri-shortcuts.kdl"
 ```
 
 ## Hotplug watcher (optional)
