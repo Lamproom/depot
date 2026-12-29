@@ -1,12 +1,13 @@
 //! Linux startup for `lamproom-board`: single instance socket, drawer group,
-//! file watches on `theme.json`, `config.toml`, and `prefs.json`, and clean SIGTERM exit.
+//! file watches on theme, drawer, and hardware state files, and clean SIGTERM exit.
 
-use crate::drawer::{Board, Msg};
+use crate::drawer::{Board, Msg, Tab};
 use crate::prefs::ThemePrefs;
 use bar_anchor::config;
 use bar_anchor::control::{self, Claim};
 use bar_anchor::palette;
 use bar_anchor::{Anchor, boot};
+use depot_hw::model::{hardware_config_path, hw_status_path, pending_display_path};
 use gtk::prelude::*;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -20,11 +21,14 @@ struct ControlMsg {
     cmd: String,
     #[serde(default)]
     anchor: Option<Anchor>,
+    #[serde(default)]
+    tab: Option<String>,
 }
 
 struct CliOpts {
     anchor: Option<Anchor>,
     shot: Option<String>,
+    tab: Option<Tab>,
 }
 
 fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
@@ -35,13 +39,26 @@ fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
     let mut opts = CliOpts {
         anchor: None,
         shot: None,
+        tab: None,
     };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                println!("lamproom-board [--anchor <json>] [--shot <out.png>]");
+                println!(
+                    "lamproom-board [--tab theme|displays|input|suite] [--anchor <json>] [--shot <out.png>]"
+                );
                 return Err(0);
+            }
+            "--tab" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    return usage("--tab needs a name");
+                };
+                match Tab::parse(raw) {
+                    Some(t) => opts.tab = Some(t),
+                    None => return usage(&format!("unknown tab `{raw}`")),
+                }
             }
             "--anchor" => {
                 i += 1;
@@ -72,13 +89,7 @@ fn is_isolated() -> bool {
 }
 
 fn runtime_dir() -> PathBuf {
-    if let Some(ov) = std::env::var_os("BAR_ANCHOR_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(ov).join("lamproom");
-    }
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(|d| PathBuf::from(d).join("lamproom"))
-        .unwrap_or_else(|| std::env::temp_dir().join("lamproom"))
+    depot_hw::model::runtime_dir()
 }
 
 fn watched_files() -> Vec<PathBuf> {
@@ -86,6 +97,9 @@ fn watched_files() -> Vec<PathBuf> {
         palette::theme_json_path(),
         config::config_path(),
         ThemePrefs::prefs_path(),
+        hardware_config_path(),
+        Some(pending_display_path()),
+        Some(hw_status_path()),
     ]
     .into_iter()
     .flatten()
@@ -103,7 +117,7 @@ pub fn run() -> i32 {
         return 0;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let CliOpts { anchor, shot } = match parse_args(&args) {
+    let CliOpts { anchor, shot, tab } = match parse_args(&args) {
         Ok(o) => o,
         Err(code) => return code,
     };
@@ -117,7 +131,11 @@ pub fn run() -> i32 {
         match control::claim(&sock, &lock) {
             Ok(Claim::Ours(server)) => Some(server),
             Ok(Claim::Taken) => {
-                let show = serde_json::json!({ "cmd": "show", "anchor": anchor });
+                let show = serde_json::json!({
+                    "cmd": "show",
+                    "anchor": anchor,
+                    "tab": tab.map(Tab::as_str),
+                });
                 return control::hand_over(&sock, &show);
             }
             Err(e) => {
@@ -133,7 +151,7 @@ pub fn run() -> i32 {
     let (tx, rx) = async_channel::unbounded::<Msg>();
 
     boot::on_activate_once(&app, move |app| {
-        let board = Board::new(app, shot.is_some());
+        let board = Board::new(app, shot.is_some(), tab.unwrap_or(Tab::Theme));
         boot::on_terminate({
             let (board, app) = (board.clone(), app.clone());
             move || board.quit(&app)
@@ -159,6 +177,7 @@ pub fn run() -> i32 {
                     _ => Msg::Control {
                         cmd: c.cmd,
                         anchor: c.anchor,
+                        tab: c.tab.as_deref().and_then(Tab::parse),
                     },
                 };
                 tx.send_blocking(msg).is_ok()
@@ -176,6 +195,7 @@ pub fn run() -> i32 {
         board.handle(Msg::Control {
             cmd: "show".into(),
             anchor,
+            tab,
         });
         let b = board.clone();
         boot::run_loop(rx, (drawers, watches), move |msg| b.handle(msg));
@@ -197,12 +217,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_shot_and_refuses_bad_args() {
-        assert_eq!(
-            parse(&["--shot", "out.png"]).unwrap().shot.as_deref(),
-            Some("out.png")
-        );
+    fn parses_shot_tab_and_refuses_bad_args() {
+        let parsed = parse(&["--tab", "displays", "--shot", "out.png"]).unwrap();
+        assert_eq!(parsed.tab, Some(Tab::Displays));
+        assert_eq!(parsed.shot.as_deref(), Some("out.png"));
         assert!(parse(&[]).is_ok());
+        assert_eq!(parse(&["--tab", "nope"]).err(), Some(2));
         assert_eq!(parse(&["--shot"]).err(), Some(2));
         assert_eq!(parse(&["--unknown"]).err(), Some(2));
     }

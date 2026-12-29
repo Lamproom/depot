@@ -1,31 +1,64 @@
-//! `lamproom bar`: Waybar / Gantry JSON stream for the standalone theme lamp.
+//! `lamproom bar`: Waybar / Gantry JSON stream for the Depot workbench lamp.
 
 use anyhow::Result;
 use bar_anchor::palette::{self, ThemeId};
+use depot_hw::model::hw_status_path;
+use depot_hw::status::HwBarStatus;
 use serde::Serialize;
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
-const ICON: &str = "\u{25d0}";
+const ICON: &str = "\u{2699}\u{fe0e}";
 
 #[derive(Debug, Serialize)]
 struct LampJson {
-    text: &'static str,
+    text: String,
     alt: &'static str,
     class: &'static str,
     tooltip: String,
 }
 
-fn lamp_line(id: ThemeId) -> String {
+fn lamp_line(id: ThemeId, hw: &HwBarStatus) -> String {
     let mode = if id.is_light() { "light" } else { "dark" };
-    let doc = LampJson {
-        text: ICON,
-        alt: mode,
-        class: mode,
-        tooltip: format!(
-            "Theme: {} ({mode})\nClick: choose · Right: next · Middle: dark/light",
-            id.label()
-        ),
+    let profile = hw.active_profile.as_deref().unwrap_or("unmatched");
+    let doc = if let Some(secs) = hw.revert_secs_left() {
+        let summary = hw
+            .revert_summary
+            .as_deref()
+            .unwrap_or("Display changes awaiting confirmation");
+        LampJson {
+            text: format!("{ICON} {secs}s"),
+            alt: "revert",
+            class: "caution",
+            tooltip: format!(
+                "Depot: Keep display changes? ({secs}s left)\n{summary}\nClick: open workbench to Keep or Revert"
+            ),
+        }
+    } else if let Some(issue) = hw
+        .validation_error
+        .as_deref()
+        .or(hw.conflict_summary.as_deref())
+    {
+        LampJson {
+            text: format!("{ICON} err"),
+            alt: "error",
+            class: "stop",
+            tooltip: format!(
+                "Depot: {} ({mode}) · {profile}\n{issue}\nClick: workbench · Right: next theme · Middle: dark/light",
+                id.label()
+            ),
+        }
+    } else {
+        LampJson {
+            text: ICON.to_owned(),
+            alt: mode,
+            class: mode,
+            tooltip: format!(
+                "Depot: {} ({mode}) · {profile}\nClick: workbench · Right: next theme · Middle: dark/light",
+                id.label()
+            ),
+        }
     };
     serde_json::to_string(&doc).expect("lamp json serializes")
 }
@@ -49,7 +82,14 @@ fn emit_line(out: &mut impl Write, line: &str) -> Result<bool> {
 }
 
 fn emit_if_changed(out: &mut impl Write, last_line: &mut String) -> Result<bool> {
-    let line = lamp_line(palette::active_theme());
+    let mut hw = HwBarStatus::load();
+    if let Ok(backend) = depot_hw::detect_backend() {
+        let cfg = depot_hw::model::HardwareConfig::load();
+        hw.conflict_summary = depot_hw::backend::active_conflicts(backend.as_ref(), &cfg)
+            .first()
+            .map(|c| format!("{}: {}", c.key, c.detail));
+    }
+    let line = lamp_line(palette::active_theme(), &hw);
     if line != *last_line {
         if !emit_line(out, &line)? {
             return Ok(false);
@@ -59,21 +99,35 @@ fn emit_if_changed(out: &mut impl Write, last_line: &mut String) -> Result<bool>
     Ok(true)
 }
 
+fn watch_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::with_capacity(3);
+    if let Some(t) = palette::theme_json_path() {
+        paths.push(t);
+    }
+    paths.push(hw_status_path());
+    if let Ok(backend) = depot_hw::detect_backend()
+        && let Some(cfg) = backend.main_config_path()
+    {
+        paths.push(cfg);
+    }
+    paths
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn run(args: &[String]) -> Result<i32> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!("usage: lamproom bar");
         return Ok(0);
     }
-    let path = palette::theme_json_path();
+    let paths = watch_paths();
     let mut out = std::io::stdout().lock();
-    let mut last_stamp = None;
+    let mut last_stamps: Option<Vec<_>> = None;
     let mut last_line = String::new();
 
     loop {
-        let stamp = file_stamp(path.as_deref());
-        if last_stamp != Some(stamp) {
-            last_stamp = Some(stamp);
+        let stamps: Vec<_> = paths.iter().map(|p| file_stamp(Some(p))).collect();
+        if last_stamps.as_ref() != Some(&stamps) {
+            last_stamps = Some(stamps);
             if !emit_if_changed(&mut out, &mut last_line)? {
                 return Ok(0);
             }
@@ -90,28 +144,17 @@ pub fn run(args: &[String]) -> Result<i32> {
         println!("usage: lamproom bar");
         return Ok(0);
     }
-    let path = palette::theme_json_path();
+    let paths = watch_paths();
     let mut out = std::io::stdout().lock();
     let stdout_fd = out.as_raw_fd();
     let mut last_line = String::new();
 
-    let Some(target) = path else {
-        if !emit_if_changed(&mut out, &mut last_line)? {
-            return Ok(0);
-        }
+    let Ok(mut watch) = watcher::Watcher::new_many(paths.clone()) else {
+        let mut last_stamps: Option<Vec<_>> = None;
         loop {
-            if watcher::poll_stdout(stdout_fd, -1) {
-                return Ok(0);
-            }
-        }
-    };
-
-    let Ok(mut watch) = watcher::Watcher::new(target.clone()) else {
-        let mut last_stamp = None;
-        loop {
-            let stamp = file_stamp(Some(&target));
-            if last_stamp != Some(stamp) {
-                last_stamp = Some(stamp);
+            let stamps: Vec<_> = paths.iter().map(|p| file_stamp(Some(p))).collect();
+            if last_stamps.as_ref() != Some(&stamps) {
+                last_stamps = Some(stamps);
                 if !emit_if_changed(&mut out, &mut last_line)? {
                     return Ok(0);
                 }
@@ -123,32 +166,37 @@ pub fn run(args: &[String]) -> Result<i32> {
     };
 
     // Arm watches before the initial read so concurrent writes are not missed.
-    let mut last_stamp = Some(file_stamp(Some(&target)));
+    let mut last_stamps: Vec<_> = paths.iter().map(|p| file_stamp(Some(p))).collect();
     if !emit_if_changed(&mut out, &mut last_line)? {
         return Ok(0);
     }
 
     loop {
-        match watch.wait(stdout_fd, 300) {
+        // Wake every 500ms while a revert countdown is active so seconds tick down.
+        let poll_ms = if HwBarStatus::load().revert_secs_left().is_some() {
+            500
+        } else {
+            -1
+        };
+        match watch.wait(stdout_fd, poll_ms) {
             watcher::WaitOutcome::StdoutClosed => return Ok(0),
             watcher::WaitOutcome::Changed { rebuild } => {
                 if rebuild {
                     watch.rebuild();
                 }
-                last_stamp = Some(file_stamp(Some(&target)));
+                last_stamps = paths.iter().map(|p| file_stamp(Some(p))).collect();
                 if !emit_if_changed(&mut out, &mut last_line)? {
                     return Ok(0);
                 }
             }
             watcher::WaitOutcome::Timeout => {
-                // Only reached when no watches are active (e.g. unmounted or watch limit).
                 watch.rebuild();
-                let stamp = file_stamp(Some(&target));
-                if last_stamp != Some(stamp) {
-                    last_stamp = Some(stamp);
-                    if !emit_if_changed(&mut out, &mut last_line)? {
-                        return Ok(0);
-                    }
+                let stamps: Vec<_> = paths.iter().map(|p| file_stamp(Some(p))).collect();
+                if last_stamps != stamps || HwBarStatus::load().revert_secs_left().is_some() {
+                    last_stamps = stamps;
+                }
+                if !emit_if_changed(&mut out, &mut last_line)? {
+                    return Ok(0);
                 }
             }
         }
@@ -223,12 +271,17 @@ mod watcher {
 
     pub struct Watcher {
         fd: OwnedFd,
-        target: PathBuf,
+        targets: Vec<PathBuf>,
         watches: HashMap<libc::c_int, WatchEntry>,
     }
 
     impl Watcher {
+        #[cfg(test)]
         pub fn new(target: PathBuf) -> io::Result<Self> {
+            Self::new_many(vec![target])
+        }
+
+        pub fn new_many(targets: Vec<PathBuf>) -> io::Result<Self> {
             let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
             if raw < 0 {
                 return Err(io::Error::last_os_error());
@@ -236,7 +289,7 @@ mod watcher {
             let fd = unsafe { OwnedFd::from_raw_fd(raw) };
             let mut this = Self {
                 fd,
-                target,
+                targets,
                 watches: HashMap::new(),
             };
             this.rebuild();
@@ -245,27 +298,28 @@ mod watcher {
 
         pub fn rebuild(&mut self) {
             let mut specs: HashMap<PathBuf, WatchSpec> = HashMap::new();
-            add_target_specs(&mut specs, &self.target);
-            if let Ok(canon) = std::fs::canonicalize(&self.target) {
-                if canon != self.target {
-                    add_target_specs(&mut specs, &canon);
-                }
-            } else if std::fs::symlink_metadata(&self.target)
-                .is_ok_and(|m| m.file_type().is_symlink())
-                && let Ok(raw_link) = std::fs::read_link(&self.target)
-            {
-                let base = self
-                    .target
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."));
-                let resolved = if raw_link.is_absolute() {
-                    normalize_path(&raw_link)
-                } else {
-                    normalize_path(&base.join(raw_link))
-                };
-                if resolved != self.target {
-                    add_target_specs(&mut specs, &resolved);
+            for target in &self.targets {
+                add_target_specs(&mut specs, target);
+                if let Ok(canon) = std::fs::canonicalize(target) {
+                    if canon != *target {
+                        add_target_specs(&mut specs, &canon);
+                    }
+                } else if std::fs::symlink_metadata(target)
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                    && let Ok(raw_link) = std::fs::read_link(target)
+                {
+                    let base = target
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let resolved = if raw_link.is_absolute() {
+                        normalize_path(&raw_link)
+                    } else {
+                        normalize_path(&base.join(raw_link))
+                    };
+                    if resolved != *target {
+                        add_target_specs(&mut specs, &resolved);
+                    }
                 }
             }
 
@@ -307,9 +361,13 @@ mod watcher {
         ) -> WaitOutcome {
             loop {
                 let timeout = if self.watches.is_empty() {
-                    fallback_timeout_ms
+                    if fallback_timeout_ms > 0 {
+                        fallback_timeout_ms
+                    } else {
+                        300
+                    }
                 } else {
-                    -1
+                    fallback_timeout_ms
                 };
                 let mut fds = [
                     libc::pollfd {
@@ -513,16 +571,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn emits_dark_and_light_quiet_classes() {
-        let dark: serde_json::Value = serde_json::from_str(&lamp_line(ThemeId::Nord)).unwrap();
+    fn emits_dark_light_revert_and_error_states() {
+        let dark: serde_json::Value =
+            serde_json::from_str(&lamp_line(ThemeId::Nord, &HwBarStatus::default())).unwrap();
+        assert_eq!(dark["text"], ICON);
         assert_eq!(dark["class"], "dark");
         assert_eq!(dark["alt"], "dark");
-        assert!(dark["tooltip"].as_str().unwrap().contains("Nord"));
+        assert!(dark["tooltip"].as_str().unwrap().contains("Depot: Nord"));
 
-        let light: serde_json::Value = serde_json::from_str(&lamp_line(ThemeId::Latte)).unwrap();
+        let light: serde_json::Value =
+            serde_json::from_str(&lamp_line(ThemeId::Latte, &HwBarStatus::default())).unwrap();
         assert_eq!(light["class"], "light");
         assert_eq!(light["alt"], "light");
-        assert!(light["tooltip"].as_str().unwrap().contains("Latte"));
+
+        let revert_st = HwBarStatus {
+            revert_token: Some("tok".into()),
+            revert_deadline_epoch_ms: Some(depot_hw::model::now_epoch_ms() + 11_000),
+            revert_summary: Some("DP-2 -> 120Hz".into()),
+            ..Default::default()
+        };
+        let rev: serde_json::Value =
+            serde_json::from_str(&lamp_line(ThemeId::Nord, &revert_st)).unwrap();
+        assert_eq!(rev["class"], "caution");
+        assert!(rev["text"].as_str().unwrap().starts_with(ICON));
+
+        let err_st = HwBarStatus {
+            conflict_summary: Some("input: inline block".into()),
+            ..Default::default()
+        };
+        let err: serde_json::Value =
+            serde_json::from_str(&lamp_line(ThemeId::Nord, &err_st)).unwrap();
+        assert_eq!(err["class"], "stop");
+        assert_eq!(err["text"], format!("{ICON} err"));
     }
 
     #[cfg(target_os = "linux")]

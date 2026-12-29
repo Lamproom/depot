@@ -13,15 +13,28 @@ pub fn run(cmd: &str, args: &[String]) -> Result<i32> {
     use std::time::Duration;
 
     let mut center = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut tab: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--center" => center = true,
+            "--tab" => {
+                i += 1;
+                let Some(name) = args.get(i) else {
+                    bail!("--tab requires a name (theme|displays|input|suite)");
+                };
+                match name.as_str() {
+                    "theme" | "displays" | "input" | "suite" => tab = Some(name.clone()),
+                    other => bail!("unknown tab '{other}' (expected theme|displays|input|suite)"),
+                }
+            }
             "-h" | "--help" => {
-                println!("usage: lamproom {cmd} [--center]");
+                println!("usage: lamproom {cmd} [--tab theme|displays|input|suite] [--center]");
                 return Ok(0);
             }
             other => bail!("unknown flag '{other}' for lamproom {cmd}"),
         }
+        i += 1;
     }
 
     let sock_path = board_socket_path();
@@ -30,7 +43,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<i32> {
     } else {
         bar_anchor::anchor("waybar", bar_anchor::BarHint::default(), center)
     };
-    let msg = serde_json::json!({ "cmd": cmd, "anchor": anchor });
+    let msg = serde_json::json!({ "cmd": cmd, "anchor": anchor, "tab": tab });
 
     if let Ok(mut sock) = UnixStream::connect(&sock_path) {
         writeln!(sock, "{msg}")?;
@@ -53,6 +66,9 @@ pub fn run(cmd: &str, args: &[String]) -> Result<i32> {
     let mut command = Command::new(&exe);
     if let Some(a) = &anchor {
         command.arg("--anchor").arg(serde_json::to_string(a)?);
+    }
+    if let Some(t) = &tab {
+        command.arg("--tab").arg(t);
     }
     command
         .stdin(Stdio::null())

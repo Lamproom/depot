@@ -1,0 +1,1438 @@
+//! Niri 26.04 backend: transient Output IPC, validated KDL drop-ins,
+//! conflict detection, and workspace-pin parsing.
+
+use crate::backend::{BackendKind, Capabilities, CompositorBackend, ConfigConflict};
+use crate::model::{
+    AccelProfile, ClickMethod, InputConfig, OutputRule, TrackLayout, VrrMode, compositor_state_dir,
+    fmt_num, write_atomic_preserving_symlink, xdg_config_dir,
+};
+use crate::profile::has_enabled_output;
+use anyhow::{Context, Result, anyhow, bail};
+use bar_anchor::{OutputInfo, OutputMode, OutputTransform};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const DISPLAYS_FILE: &str = "niri-displays.kdl";
+pub const INPUT_FILE: &str = "niri-input.kdl";
+
+pub const INCLUDE_DISPLAYS_LINE: &str =
+    r#"include optional=true "~/.local/state/lamproom/compositor/niri-displays.kdl""#;
+pub const INCLUDE_INPUT_LINE: &str =
+    r#"include optional=true "~/.local/state/lamproom/compositor/niri-input.kdl""#;
+
+pub struct NiriBackend;
+
+impl NiriBackend {
+    fn displays_path() -> Option<PathBuf> {
+        compositor_state_dir().map(|d| d.join(DISPLAYS_FILE))
+    }
+
+    fn input_path() -> Option<PathBuf> {
+        compositor_state_dir().map(|d| d.join(INPUT_FILE))
+    }
+
+    fn config_path() -> Option<PathBuf> {
+        xdg_config_dir().map(|d| d.join("niri").join("config.kdl"))
+    }
+}
+
+impl CompositorBackend for NiriBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Niri
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            live_output_ipc: true,
+            live_input_ipc: false,
+            vrr_on_demand: true,
+            atomic_output_tx: false,
+            color_management_hdr: false,
+            bit_depth_control: false,
+            per_device_input: false,
+            hotplug_ipc_events: false,
+        }
+    }
+
+    fn version_label(&self) -> String {
+        niri_version().unwrap_or_else(|| "Niri".into())
+    }
+
+    fn query_outputs(&self) -> Result<Vec<OutputInfo>> {
+        bar_anchor::outputs().map_err(|e| anyhow!("{e}"))
+    }
+
+    fn apply_outputs_transient(&self, rules: &[OutputRule]) -> Result<()> {
+        if !has_enabled_output(rules) {
+            bail!("refusing to disable every output; at least one monitor must stay enabled");
+        }
+        let live = self.query_outputs()?;
+        let mut errors = Vec::new();
+        for rule in rules {
+            let Some(name) = rule.connector.as_deref() else {
+                errors.push(format!(
+                    "rule '{}' has no resolved connector name",
+                    rule.display_id()
+                ));
+                continue;
+            };
+            let live_out = live.iter().find(|o| o.name == name);
+            let vrr_supported = live_out.is_some_and(|o| o.vrr_supported);
+            if rule.vrr != VrrMode::Off && !vrr_supported {
+                errors.push(format!("{name}: VRR is not supported by this output"));
+            }
+            // Always send VRR on capable outputs so reverting from idle
+            // OnDemand (which reports vrr_enabled=false) back to Off takes effect.
+            let send_vrr = vrr_supported;
+            for action in output_ipc_actions_for(rule, send_vrr) {
+                let req = serde_json::json!({
+                    "Output": {
+                        "output": name,
+                        "action": action,
+                    }
+                });
+                match bar_anchor::niri::request(&req) {
+                    Ok(reply) => {
+                        if let Err(e) = parse_output_reply(&reply, name) {
+                            errors.push(e.to_string());
+                        }
+                    }
+                    Err(e) => errors.push(format!("{name}: {e:#}")),
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            bail!("niri output IPC failed: {}", errors.join("; "))
+        }
+    }
+
+    fn compile_displays(&self, rules: &[OutputRule]) -> String {
+        compile_displays_kdl(rules)
+    }
+
+    fn compile_input(&self, cfg: &InputConfig) -> String {
+        compile_input_kdl(cfg)
+    }
+
+    fn displays_dropin_path(&self) -> Option<PathBuf> {
+        Self::displays_path()
+    }
+
+    fn input_dropin_path(&self) -> Option<PathBuf> {
+        Self::input_path()
+    }
+
+    fn main_config_path(&self) -> Option<PathBuf> {
+        Self::config_path()
+    }
+
+    fn validate_displays(&self, rules: &[OutputRule]) -> Result<()> {
+        if !has_enabled_output(rules) {
+            bail!("refusing to persist a display config with zero enabled outputs");
+        }
+        let kdl = compile_displays_kdl(rules);
+        validate_candidate_dropin(&kdl, true, Self::config_path().as_deref())
+    }
+
+    fn validate_and_write_displays(&self, rules: &[OutputRule]) -> Result<PathBuf> {
+        if !has_enabled_output(rules) {
+            bail!("refusing to persist a display config with zero enabled outputs");
+        }
+        let path = Self::displays_path()
+            .ok_or_else(|| anyhow!("cannot determine niri displays drop-in path"))?;
+        let kdl = compile_displays_kdl(rules);
+        validate_candidate_dropin(&kdl, true, Self::config_path().as_deref())?;
+        write_atomic_preserving_symlink(&path, kdl.as_bytes())?;
+        Ok(path)
+    }
+
+    fn validate_and_write_input(&self, cfg: &InputConfig) -> Result<PathBuf> {
+        let path = Self::input_path()
+            .ok_or_else(|| anyhow!("cannot determine niri input drop-in path"))?;
+        let kdl = compile_input_kdl(cfg);
+        validate_candidate_dropin(&kdl, false, Self::config_path().as_deref())?;
+        write_atomic_preserving_symlink(&path, kdl.as_bytes())?;
+        Ok(path)
+    }
+
+    fn validate_current(&self) -> Result<()> {
+        let Some(cfg) = Self::config_path().filter(|p| p.exists()) else {
+            return Ok(());
+        };
+        run_niri_validate(&cfg)
+    }
+
+    fn apply_input_live(&self, cfg: &InputConfig) -> Result<()> {
+        let _ = self.validate_and_write_input(cfg)?;
+        self.reload_config()
+    }
+
+    fn reload_config(&self) -> Result<()> {
+        let req = serde_json::json!({ "Action": { "LoadConfigFile": {} } });
+        let reply = bar_anchor::niri::request(&req).context("niri LoadConfigFile")?;
+        bar_anchor::niri::parse_action_reply(&reply).map_err(|e| anyhow!("{e}"))
+    }
+
+    fn detect_conflicts(&self) -> Vec<ConfigConflict> {
+        let Some(path) = Self::config_path() else {
+            return Vec::new();
+        };
+        detect_conflicts_in(&path)
+    }
+
+    fn workspace_pins(&self) -> BTreeMap<String, Vec<String>> {
+        let Some(path) = Self::config_path() else {
+            return BTreeMap::new();
+        };
+        parse_workspace_pins_file(&path)
+    }
+
+    fn include_snippet(&self) -> String {
+        let disp = Self::displays_path()
+            .map(|p| {
+                format!(
+                    r#"include optional=true "{}""#,
+                    escape_kdl(&crate::model::shorten_home(&p))
+                )
+            })
+            .unwrap_or_else(|| INCLUDE_DISPLAYS_LINE.into());
+        let inp = Self::input_path()
+            .map(|p| {
+                format!(
+                    r#"include optional=true "{}""#,
+                    escape_kdl(&crate::model::shorten_home(&p))
+                )
+            })
+            .unwrap_or_else(|| INCLUDE_INPUT_LINE.into());
+        format!("{disp}\n{inp}\n")
+    }
+}
+
+fn niri_version() -> Option<String> {
+    let reply = bar_anchor::niri::query("Version").ok()?;
+    let v: serde_json::Value = serde_json::from_str(&reply).ok()?;
+    let ver = v.get("Ok")?.get("Version")?.as_str()?;
+    let short = ver.split_whitespace().next().unwrap_or(ver);
+    Some(format!("Niri {short}"))
+}
+
+fn parse_output_reply(reply: &str, name: &str) -> Result<()> {
+    let v: serde_json::Value =
+        serde_json::from_str(reply).with_context(|| format!("parsing niri reply for {name}"))?;
+    if let Some(err) = v.get("Err") {
+        bail!("{name}: {err}");
+    }
+    if v.get("Ok")
+        .and_then(|ok| ok.get("OutputConfigChanged"))
+        .and_then(|c| c.as_str())
+        == Some("OutputWasMissing")
+    {
+        bail!("{name}: output is not connected");
+    }
+    Ok(())
+}
+
+fn output_ipc_actions_for(rule: &OutputRule, send_vrr: bool) -> Vec<serde_json::Value> {
+    if !rule.enabled {
+        return vec![serde_json::json!("Off")];
+    }
+    let mut actions = vec![serde_json::json!("On")];
+    if let Some(spec) = rule.mode.as_deref()
+        && let Some((w, h, mhz)) = OutputMode::parse_spec(spec)
+    {
+        let refresh = mhz.map(|m| m as f64 / 1000.0);
+        actions.push(serde_json::json!({
+            "Mode": {
+                "mode": {
+                    "Specific": {
+                        "width": w,
+                        "height": h,
+                        "refresh": refresh,
+                    }
+                }
+            }
+        }));
+    }
+    if let Some(scale) = rule.scale
+        && scale.is_finite()
+        && scale > 0.0
+    {
+        actions.push(serde_json::json!({
+            "Scale": {
+                "scale": { "Specific": scale }
+            }
+        }));
+    }
+    actions.push(serde_json::json!({
+        "Transform": {
+            "transform": rule.transform.niri_ipc_name()
+        }
+    }));
+    if let Some([x, y]) = rule.position {
+        actions.push(serde_json::json!({
+            "Position": {
+                "position": {
+                    "Specific": { "x": x, "y": y }
+                }
+            }
+        }));
+    }
+    if send_vrr {
+        let (vrr, on_demand) = match rule.vrr {
+            VrrMode::Off => (false, false),
+            VrrMode::On => (true, false),
+            VrrMode::OnDemand => (true, true),
+        };
+        actions.push(serde_json::json!({
+            "Vrr": {
+                "vrr": { "vrr": vrr, "on_demand": on_demand }
+            }
+        }));
+    }
+    actions
+}
+
+/// Compiles display rules into a valid Niri KDL drop-in file.
+///
+/// Omits `on` (invalid in Niri KDL) and omits `variable-refresh-rate` when `Off`
+/// (Niri rejects `variable-refresh-rate false`).
+pub fn compile_displays_kdl(rules: &[OutputRule]) -> String {
+    let mut out = String::from(
+        "// Managed by Depot (lamproom display). Edit via `lamproom` or ~/.config/lamproom/hardware.toml.\n\n",
+    );
+    for rule in rules {
+        let name = rule
+            .connector
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| rule.display_id());
+        if rule.make.is_some() || rule.model.is_some() || rule.serial.is_some() {
+            let desc = [
+                rule.make.as_deref().unwrap_or(""),
+                rule.model.as_deref().unwrap_or(""),
+                rule.serial.as_deref().unwrap_or(""),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+            if !desc.is_empty() {
+                out.push_str(&format!("// {desc}\n"));
+            }
+        }
+        out.push_str(&format!("output \"{}\" {{\n", escape_kdl(&name)));
+        if !rule.enabled {
+            out.push_str("    off\n");
+        } else {
+            if let Some(mode) = rule.mode.as_deref().filter(|s| !s.trim().is_empty()) {
+                out.push_str(&format!("    mode \"{}\"\n", escape_kdl(mode.trim())));
+            }
+            if let Some(scale) = rule.scale
+                && scale.is_finite()
+                && scale > 0.0
+            {
+                out.push_str(&format!("    scale {}\n", fmt_num(scale)));
+            }
+            if rule.transform != OutputTransform::Normal {
+                out.push_str(&format!(
+                    "    transform \"{}\"\n",
+                    rule.transform.kdl_name()
+                ));
+            }
+            if let Some([x, y]) = rule.position {
+                out.push_str(&format!("    position x={x} y={y}\n"));
+            }
+            match rule.vrr {
+                VrrMode::Off => {}
+                VrrMode::On => out.push_str("    variable-refresh-rate\n"),
+                VrrMode::OnDemand => out.push_str("    variable-refresh-rate on-demand=true\n"),
+            }
+        }
+        out.push_str("}\n\n");
+    }
+    out
+}
+
+/// Compiles `InputConfig` into a valid Niri KDL drop-in file.
+///
+/// Flag-style nodes (`focus-follows-mouse`, `natural-scroll`, `tap`, `dwt`,
+/// `left-handed`, `middle-emulation`, `warp-mouse-to-focus`) are omitted when
+/// disabled because Niri rejects explicit `false` arguments on those nodes.
+pub fn compile_input_kdl(cfg: &InputConfig) -> String {
+    let mut cfg = cfg.clone();
+    let delay = cfg.keyboard.repeat_delay.clamp(100, 2000);
+    let rate = cfg.keyboard.repeat_rate.clamp(5, 120);
+    cfg.mouse.accel_speed = clamp_speed(cfg.mouse.accel_speed);
+    cfg.touchpad.accel_speed = clamp_speed(cfg.touchpad.accel_speed);
+    cfg.trackpoint.accel_speed = clamp_speed(cfg.trackpoint.accel_speed);
+
+    let mut out = String::from(
+        "// Managed by Depot (lamproom input). Edit via `lamproom` or ~/.config/lamproom/hardware.toml.\n\ninput {\n",
+    );
+
+    // Keyboard
+    out.push_str("    keyboard {\n");
+    let has_xkb = !cfg.keyboard.layout.trim().is_empty()
+        || cfg
+            .keyboard
+            .variant
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || cfg
+            .keyboard
+            .options
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || cfg
+            .keyboard
+            .model
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if has_xkb {
+        out.push_str("        xkb {\n");
+        if !cfg.keyboard.layout.trim().is_empty() {
+            out.push_str(&format!(
+                "            layout \"{}\"\n",
+                escape_kdl(cfg.keyboard.layout.trim())
+            ));
+        }
+        if let Some(v) = cfg
+            .keyboard
+            .variant
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(&format!(
+                "            variant \"{}\"\n",
+                escape_kdl(v.trim())
+            ));
+        }
+        if let Some(o) = cfg
+            .keyboard
+            .options
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(&format!(
+                "            options \"{}\"\n",
+                escape_kdl(o.trim())
+            ));
+        }
+        if let Some(m) = cfg
+            .keyboard
+            .model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.push_str(&format!("            model \"{}\"\n", escape_kdl(m.trim())));
+        }
+        out.push_str("        }\n");
+    }
+    if cfg.keyboard.numlock {
+        out.push_str("        numlock\n");
+    }
+    out.push_str(&format!("        repeat-delay {delay}\n"));
+    out.push_str(&format!("        repeat-rate {rate}\n"));
+    if cfg.keyboard.track_layout == TrackLayout::Window {
+        out.push_str("        track-layout \"window\"\n");
+    }
+    out.push_str("    }\n");
+
+    // Mouse
+    if has_non_default_pointer(&cfg.mouse) {
+        out.push_str("\n    mouse {\n");
+        write_pointer_body(&mut out, &cfg.mouse);
+        out.push_str("    }\n");
+    }
+
+    // Touchpad
+    if has_non_default_touchpad(&cfg.touchpad) {
+        out.push_str("\n    touchpad {\n");
+        if cfg.touchpad.tap {
+            out.push_str("        tap\n");
+        }
+        if cfg.touchpad.dwt {
+            out.push_str("        dwt\n");
+        }
+        if cfg.touchpad.natural_scroll {
+            out.push_str("        natural-scroll\n");
+        }
+        if cfg.touchpad.left_handed {
+            out.push_str("        left-handed\n");
+        }
+        if cfg.touchpad.middle_emulation {
+            out.push_str("        middle-emulation\n");
+        }
+        if cfg.touchpad.accel_speed.abs() > 0.001 {
+            out.push_str(&format!(
+                "        accel-speed {}\n",
+                fmt_num(cfg.touchpad.accel_speed)
+            ));
+        }
+        if cfg.touchpad.accel_profile == AccelProfile::Flat {
+            out.push_str("        accel-profile \"flat\"\n");
+        }
+        if cfg.touchpad.click_method != ClickMethod::None {
+            out.push_str(&format!(
+                "        click-method \"{}\"\n",
+                cfg.touchpad.click_method.as_str()
+            ));
+        }
+        out.push_str("    }\n");
+    }
+
+    // Trackpoint
+    if has_non_default_pointer(&cfg.trackpoint) {
+        out.push_str("\n    trackpoint {\n");
+        write_pointer_body(&mut out, &cfg.trackpoint);
+        out.push_str("    }\n");
+    }
+
+    // Focus policy
+    if cfg.focus.focus_follows_mouse {
+        if let Some(pct) = cfg.focus.max_scroll_amount_pct {
+            out.push_str(&format!(
+                "\n    focus-follows-mouse max-scroll-amount=\"{}%\"\n",
+                pct.min(100)
+            ));
+        } else {
+            out.push_str("\n    focus-follows-mouse\n");
+        }
+    }
+    if cfg.focus.warp_mouse_to_focus {
+        out.push_str("    warp-mouse-to-focus\n");
+    }
+
+    out.push_str("}\n");
+    out
+}
+
+fn clamp_speed(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn has_non_default_pointer(p: &crate::model::PointerConfig) -> bool {
+    p.natural_scroll
+        || p.left_handed
+        || p.middle_emulation
+        || p.accel_profile == AccelProfile::Flat
+        || p.accel_speed.abs() > 0.001
+        || p.scroll_factor.is_some_and(|s| (s - 1.0).abs() > 0.001)
+}
+
+fn has_non_default_touchpad(t: &crate::model::TouchpadConfig) -> bool {
+    t.tap
+        || t.dwt
+        || t.natural_scroll
+        || t.left_handed
+        || t.middle_emulation
+        || t.accel_profile == AccelProfile::Flat
+        || t.accel_speed.abs() > 0.001
+        || t.click_method != ClickMethod::None
+}
+
+fn write_pointer_body(out: &mut String, p: &crate::model::PointerConfig) {
+    if p.natural_scroll {
+        out.push_str("        natural-scroll\n");
+    }
+    if p.left_handed {
+        out.push_str("        left-handed\n");
+    }
+    if p.middle_emulation {
+        out.push_str("        middle-emulation\n");
+    }
+    if p.accel_speed.abs() > 0.001 {
+        out.push_str(&format!("        accel-speed {}\n", fmt_num(p.accel_speed)));
+    }
+    if p.accel_profile == AccelProfile::Flat {
+        out.push_str("        accel-profile \"flat\"\n");
+    }
+    if let Some(sf) = p.scroll_factor
+        && sf.is_finite()
+        && sf > 0.0
+        && (sf - 1.0).abs() > 0.001
+    {
+        out.push_str(&format!("        scroll-factor {}\n", fmt_num(sf)));
+    }
+}
+
+fn escape_kdl(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Validates a candidate drop-in KDL file standalone and (when `config.kdl`
+/// exists) inside a staged copy of `config.kdl` so cross-file conflicts fail
+/// before anything touches disk.
+pub fn validate_candidate_dropin(
+    kdl: &str,
+    is_displays: bool,
+    main_config: Option<&Path>,
+) -> Result<()> {
+    if !niri_cli_available() {
+        return Ok(());
+    }
+    static VALIDATE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = VALIDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "depot-niri-validate-{}-{}-{seq}",
+        std::process::id(),
+        crate::model::now_epoch_ms()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let dropin_name = if is_displays {
+        DISPLAYS_FILE
+    } else {
+        INPUT_FILE
+    };
+    let dropin_path = dir.join(dropin_name);
+    std::fs::write(&dropin_path, kdl.as_bytes())?;
+
+    let standalone_res = run_niri_validate(&dropin_path);
+    if let Err(e) = standalone_res {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+
+    let full_res = if let Some(main) = main_config.filter(|p| p.exists()) {
+        match std::fs::read_to_string(main) {
+            Ok(raw) => {
+                let staged_text =
+                    rewrite_managed_include(&raw, dropin_name, &dropin_path, main.parent());
+                let staged_main = dir.join("config.kdl");
+                if let Err(e) = std::fs::write(&staged_main, staged_text.as_bytes()) {
+                    Err(e.into())
+                } else {
+                    run_niri_validate(&staged_main)
+                }
+            }
+            Err(_) => Ok(()),
+        }
+    } else {
+        Ok(())
+    };
+
+    let _ = std::fs::remove_dir_all(&dir);
+    full_res
+}
+
+fn rewrite_managed_include(
+    raw: &str,
+    file_name: &str,
+    staged_path: &Path,
+    main_dir: Option<&Path>,
+) -> String {
+    let staged = escape_kdl(&staged_path.display().to_string());
+    let mut out = String::with_capacity(raw.len() + 64);
+    let mut replaced = false;
+    for line in raw.lines() {
+        let code = strip_line_comment(line);
+        let trimmed = code.trim();
+        if (trimmed.starts_with("include ") || trimmed.starts_with("include\""))
+            && let Some(inc) = first_quoted(trimmed)
+        {
+            if inc == file_name || inc.ends_with(&format!("/{file_name}")) {
+                out.push_str(&format!("include \"{staged}\"\n"));
+                replaced = true;
+                continue;
+            }
+            if !inc.starts_with('/')
+                && !inc.starts_with('~')
+                && let Some(dir) = main_dir
+            {
+                let abs = dir.join(&inc);
+                let old_q = format!("\"{inc}\"");
+                let new_q = format!("\"{}\"", escape_kdl(&abs.display().to_string()));
+                out.push_str(&line.replacen(&old_q, &new_q, 1));
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !replaced {
+        out.push_str(&format!("\ninclude \"{staged}\"\n"));
+    }
+    out
+}
+
+fn niri_cli_available() -> bool {
+    Command::new("niri")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+pub fn run_niri_validate(path: &Path) -> Result<()> {
+    let output = Command::new("niri")
+        .args(["validate", "-c"])
+        .arg(path)
+        .output()
+        .context("running `niri validate`")?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let msg = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        bail!("niri validate failed: {msg}");
+    }
+}
+
+/// Checks `config.kdl` (and included files) for missing optional includes and
+/// inline `output` or `input` blocks that prevent drop-in overrides from unsetting flags.
+pub fn detect_conflicts_in(path: &Path) -> Vec<ConfigConflict> {
+    let mut conflicts = Vec::new();
+    let mut has_disp_include = false;
+    let mut has_input_include = false;
+    let mut visited = std::collections::BTreeSet::new();
+    scan_config_recursive(
+        path,
+        &mut visited,
+        &mut conflicts,
+        &mut has_disp_include,
+        &mut has_input_include,
+    );
+
+    if !has_disp_include {
+        let line = NiriBackend::displays_path()
+            .map(|p| {
+                format!(
+                    r#"include optional=true "{}""#,
+                    escape_kdl(&crate::model::shorten_home(&p))
+                )
+            })
+            .unwrap_or_else(|| INCLUDE_DISPLAYS_LINE.into());
+        conflicts.push(ConfigConflict {
+            file: path.to_path_buf(),
+            line: 0,
+            key: DISPLAYS_FILE.into(),
+            detail: format!("missing: {line}"),
+        });
+    }
+    if !has_input_include {
+        let line = NiriBackend::input_path()
+            .map(|p| {
+                format!(
+                    r#"include optional=true "{}""#,
+                    escape_kdl(&crate::model::shorten_home(&p))
+                )
+            })
+            .unwrap_or_else(|| INCLUDE_INPUT_LINE.into());
+        conflicts.push(ConfigConflict {
+            file: path.to_path_buf(),
+            line: 0,
+            key: INPUT_FILE.into(),
+            detail: format!("missing: {line}"),
+        });
+    }
+
+    conflicts
+}
+
+fn expand_include_path(raw: &str, base_dir: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = crate::model::home_dir()
+    {
+        return home.join(rest);
+    }
+    let p = PathBuf::from(raw);
+    if p.is_absolute() { p } else { base_dir.join(p) }
+}
+
+fn scan_config_recursive(
+    path: &Path,
+    visited: &mut std::collections::BTreeSet<PathBuf>,
+    conflicts: &mut Vec<ConfigConflict>,
+    has_disp_include: &mut bool,
+    has_input_include: &mut bool,
+) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut depth: i32 = 0;
+
+    for (idx, line) in raw.lines().enumerate() {
+        let lineno = idx + 1;
+        let code = strip_line_comment(line).trim();
+        if code.is_empty() {
+            continue;
+        }
+        if depth == 0 {
+            if code.starts_with("include ") || code.starts_with("include\"") {
+                if let Some(inc) = first_quoted(code) {
+                    if inc == DISPLAYS_FILE || inc.ends_with(&format!("/{DISPLAYS_FILE}")) {
+                        *has_disp_include = true;
+                    } else if inc == INPUT_FILE || inc.ends_with(&format!("/{INPUT_FILE}")) {
+                        *has_input_include = true;
+                    } else {
+                        let target = expand_include_path(&inc, base_dir);
+                        if target.is_file() {
+                            scan_config_recursive(
+                                &target,
+                                visited,
+                                conflicts,
+                                has_disp_include,
+                                has_input_include,
+                            );
+                        }
+                    }
+                }
+            } else if code.starts_with("output ") || code.starts_with("output\"") {
+                conflicts.push(ConfigConflict {
+                    file: path.to_path_buf(),
+                    line: lineno,
+                    key: "output".into(),
+                    detail: "inline output block overrides or clashes with niri-displays.kdl"
+                        .into(),
+                });
+            } else if code == "input" || code.starts_with("input ") || code.starts_with("input{") {
+                conflicts.push(ConfigConflict {
+                    file: path.to_path_buf(),
+                    line: lineno,
+                    key: "input".into(),
+                    detail: "inline input block prevents niri-input.kdl from unsetting flag nodes"
+                        .into(),
+                });
+            }
+        }
+        depth += brace_delta(code);
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+}
+
+/// Extracts `workspace "<name>" { open-on-output "<conn>" }` pins from `config.kdl`.
+pub fn parse_workspace_pins_file(path: &Path) -> BTreeMap<String, Vec<String>> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    parse_workspace_pins(&raw)
+}
+
+pub fn parse_workspace_pins(raw: &str) -> BTreeMap<String, Vec<String>> {
+    let mut pins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut depth: i32 = 0;
+    let mut cur_ws: Option<String> = None;
+
+    for line in raw.lines() {
+        let code = strip_line_comment(line).trim();
+        if code.is_empty() {
+            continue;
+        }
+        if depth == 0
+            && code.starts_with("workspace ")
+            && let Some(name) = first_quoted(code)
+        {
+            cur_ws = Some(name);
+        }
+        if depth == 1
+            && let Some(ws) = cur_ws.as_ref()
+            && code.starts_with("open-on-output ")
+            && let Some(out) = first_quoted(code)
+        {
+            pins.entry(out).or_default().push(ws.clone());
+        }
+        depth += brace_delta(code);
+        if depth <= 0 {
+            depth = 0;
+            cur_ws = None;
+        }
+    }
+    pins
+}
+
+/// Best-effort import of the current `input { ... }` block from `config.kdl`
+/// (recursively following user `include` directives, skipping Lamproom drop-ins).
+pub fn import_input_from_config(path: &Path) -> InputConfig {
+    let mut cfg = niri_default_input();
+    let mut visited = std::collections::BTreeSet::new();
+    import_input_recursive(path, &mut visited, &mut cfg);
+    cfg
+}
+
+fn niri_default_input() -> InputConfig {
+    InputConfig {
+        keyboard: crate::model::KeyboardConfig {
+            layout: String::new(),
+            repeat_delay: 600,
+            repeat_rate: 25,
+            numlock: false,
+            ..Default::default()
+        },
+        touchpad: crate::model::TouchpadConfig {
+            tap: false,
+            dwt: false,
+            natural_scroll: false,
+            click_method: ClickMethod::None,
+            ..Default::default()
+        },
+        focus: crate::model::FocusConfig {
+            focus_follows_mouse: false,
+            max_scroll_amount_pct: None,
+            warp_mouse_to_focus: false,
+        },
+        ..Default::default()
+    }
+}
+
+fn import_input_recursive(
+    path: &Path,
+    visited: &mut std::collections::BTreeSet<PathBuf>,
+    cfg: &mut InputConfig,
+) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut stack: Vec<String> = Vec::new();
+    for ev in scan_kdl_events(&raw) {
+        match ev {
+            KdlEv::Open(head) => {
+                stack.push(head);
+            }
+            KdlEv::Close => {
+                stack.pop();
+            }
+            KdlEv::Stmt(stmt) => {
+                if stack.is_empty()
+                    && (stmt.starts_with("include ") || stmt.starts_with("include\""))
+                    && let Some(inc) = first_quoted(&stmt)
+                    && inc != DISPLAYS_FILE
+                    && inc != INPUT_FILE
+                    && !inc.ends_with(&format!("/{DISPLAYS_FILE}"))
+                    && !inc.ends_with(&format!("/{INPUT_FILE}"))
+                {
+                    let child = expand_include_path(&inc, base_dir);
+                    import_input_recursive(&child, visited, cfg);
+                } else {
+                    apply_input_stmt(&stack, &stmt, cfg);
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_input_from_kdl(raw: &str) -> InputConfig {
+    let mut cfg = niri_default_input();
+    let mut stack: Vec<String> = Vec::new();
+    for ev in scan_kdl_events(raw) {
+        match ev {
+            KdlEv::Open(head) => stack.push(head),
+            KdlEv::Close => {
+                stack.pop();
+            }
+            KdlEv::Stmt(stmt) => apply_input_stmt(&stack, &stmt, &mut cfg),
+        }
+    }
+    cfg
+}
+
+enum KdlEv {
+    Open(String),
+    Close,
+    Stmt(String),
+}
+
+fn strip_block_comments(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let ch = raw[i..].chars().next().expect("valid utf8 boundary");
+        let step = ch.len_utf8();
+        if depth > 0 {
+            if ch == '/' && bytes.get(i + 1) == Some(&b'*') {
+                depth += 1;
+                out.push_str("  ");
+                i += 2;
+            } else if ch == '*' && bytes.get(i + 1) == Some(&b'/') {
+                depth -= 1;
+                out.push_str("  ");
+                i += 2;
+            } else if ch == '\n' {
+                out.push('\n');
+                i += 1;
+            } else {
+                out.push(' ');
+                i += step;
+            }
+            continue;
+        }
+        if in_str {
+            out.push(ch);
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += step;
+            continue;
+        }
+        if ch == '/' && bytes.get(i + 1) == Some(&b'/') {
+            let end = raw[i..].find('\n').map_or(raw.len(), |n| i + n);
+            out.push_str(&raw[i..end]);
+            i = end;
+        } else if ch == '/' && bytes.get(i + 1) == Some(&b'*') {
+            depth = 1;
+            out.push_str("  ");
+            i += 2;
+        } else {
+            if ch == '"' {
+                in_str = true;
+            }
+            out.push(ch);
+            i += step;
+        }
+    }
+    out
+}
+
+fn scan_kdl_events(raw: &str) -> Vec<KdlEv> {
+    let cleaned = strip_block_comments(raw);
+    let mut events = Vec::new();
+    for line in cleaned.lines() {
+        let code = strip_line_comment(line);
+        let mut buf = String::new();
+        let mut in_str = false;
+        let mut esc = false;
+        for ch in code.chars() {
+            if in_str {
+                buf.push(ch);
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => {
+                    in_str = true;
+                    buf.push(ch);
+                }
+                '{' => {
+                    let head = buf.split_whitespace().next().unwrap_or("").to_owned();
+                    buf.clear();
+                    events.push(KdlEv::Open(head));
+                }
+                '}' => {
+                    let stmt = buf.trim().trim_end_matches(';').trim();
+                    if !stmt.is_empty() {
+                        events.push(KdlEv::Stmt(stmt.to_owned()));
+                    }
+                    buf.clear();
+                    events.push(KdlEv::Close);
+                }
+                ';' => {
+                    let stmt = buf.trim();
+                    if !stmt.is_empty() {
+                        events.push(KdlEv::Stmt(stmt.to_owned()));
+                    }
+                    buf.clear();
+                }
+                _ => buf.push(ch),
+            }
+        }
+        let stmt = buf.trim().trim_end_matches(';').trim();
+        if !stmt.is_empty() {
+            events.push(KdlEv::Stmt(stmt.to_owned()));
+        }
+    }
+    events
+}
+
+fn apply_input_stmt(stack: &[String], code: &str, cfg: &mut InputConfig) {
+    if stack.first().map(String::as_str) != Some("input") {
+        return;
+    }
+    let section = stack.get(1).map(String::as_str);
+    if section == Some("keyboard") {
+        let sub = stack.get(2).map(String::as_str);
+        if sub == Some("xkb") {
+            if code.starts_with("layout ")
+                && let Some(v) = first_quoted(code)
+            {
+                cfg.keyboard.layout = v;
+            } else if code.starts_with("variant ")
+                && let Some(v) = first_quoted(code)
+            {
+                cfg.keyboard.variant = Some(v);
+            } else if code.starts_with("options ")
+                && let Some(v) = first_quoted(code)
+            {
+                cfg.keyboard.options = Some(v);
+            } else if code.starts_with("model ")
+                && let Some(v) = first_quoted(code)
+            {
+                cfg.keyboard.model = Some(v);
+            }
+        } else if code == "numlock" || code.starts_with("numlock ") {
+            cfg.keyboard.numlock = !code.contains("false");
+        } else if let Some(rest) = code.strip_prefix("repeat-delay ")
+            && let Ok(n) = rest.trim().parse::<u32>()
+        {
+            cfg.keyboard.repeat_delay = n;
+        } else if let Some(rest) = code.strip_prefix("repeat-rate ")
+            && let Ok(n) = rest.trim().parse::<u32>()
+        {
+            cfg.keyboard.repeat_rate = n;
+        } else if code.starts_with("track-layout ")
+            && let Some(v) = first_quoted(code)
+            && v == "window"
+        {
+            cfg.keyboard.track_layout = TrackLayout::Window;
+        }
+    } else if section == Some("mouse") {
+        parse_pointer_line(code, &mut cfg.mouse);
+    } else if section == Some("trackpoint") {
+        parse_pointer_line(code, &mut cfg.trackpoint);
+    } else if section == Some("touchpad") {
+        if code == "tap" {
+            cfg.touchpad.tap = true;
+        } else if code == "dwt" {
+            cfg.touchpad.dwt = true;
+        } else if code == "natural-scroll" {
+            cfg.touchpad.natural_scroll = true;
+        } else if code == "left-handed" {
+            cfg.touchpad.left_handed = true;
+        } else if code == "middle-emulation" {
+            cfg.touchpad.middle_emulation = true;
+        } else if let Some(rest) = code.strip_prefix("accel-speed ")
+            && let Ok(v) = rest.trim().parse::<f64>()
+        {
+            cfg.touchpad.accel_speed = v;
+        } else if code.starts_with("accel-profile ")
+            && let Some(v) = first_quoted(code)
+            && let Some(ap) = AccelProfile::parse(&v)
+        {
+            cfg.touchpad.accel_profile = ap;
+        } else if code.starts_with("click-method ")
+            && let Some(v) = first_quoted(code)
+        {
+            cfg.touchpad.click_method = match v.as_str() {
+                "button-areas" => ClickMethod::ButtonAreas,
+                "clickfinger" => ClickMethod::Clickfinger,
+                _ => ClickMethod::None,
+            };
+        }
+    } else if section.is_none() {
+        if code == "focus-follows-mouse" || code.starts_with("focus-follows-mouse ") {
+            cfg.focus.focus_follows_mouse = true;
+            if let Some(idx) = code.find("max-scroll-amount=")
+                && let Some(q) = first_quoted(&code[idx..])
+                && let Ok(pct) = q.trim_end_matches('%').parse::<u8>()
+            {
+                cfg.focus.max_scroll_amount_pct = Some(pct.min(100));
+            }
+        } else if code == "warp-mouse-to-focus" {
+            cfg.focus.warp_mouse_to_focus = true;
+        }
+    }
+}
+
+fn parse_pointer_line(code: &str, p: &mut crate::model::PointerConfig) {
+    if code == "natural-scroll" {
+        p.natural_scroll = true;
+    } else if code == "left-handed" {
+        p.left_handed = true;
+    } else if code == "middle-emulation" {
+        p.middle_emulation = true;
+    } else if let Some(rest) = code.strip_prefix("accel-speed ")
+        && let Ok(v) = rest.trim_end_matches(';').trim().parse::<f64>()
+    {
+        p.accel_speed = v;
+    } else if code.starts_with("accel-profile ")
+        && let Some(v) = first_quoted(code)
+        && let Some(ap) = AccelProfile::parse(&v)
+    {
+        p.accel_profile = ap;
+    } else if let Some(rest) = code.strip_prefix("scroll-factor ")
+        && let Ok(v) = rest.trim_end_matches(';').trim().parse::<f64>()
+    {
+        p.scroll_factor = Some(v);
+    }
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    let mut in_str = false;
+    let mut esc = false;
+    let bytes = line.as_bytes();
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+fn brace_delta(code: &str) -> i32 {
+    let mut in_str = false;
+    let mut esc = false;
+    let mut delta = 0i32;
+    for b in code.bytes() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            delta += 1;
+        } else if b == b'}' {
+            delta -= 1;
+        }
+    }
+    delta
+}
+
+fn first_quoted(s: &str) -> Option<String> {
+    let start = s.find('"')? + 1;
+    let rest = &s[start..];
+    let mut out = String::new();
+    let mut esc = false;
+    for c in rest.chars() {
+        if esc {
+            out.push(c);
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiles_and_validates_niri_displays_and_input_kdl() {
+        let rules = vec![
+            OutputRule {
+                connector: Some("DP-3".into()),
+                make: None,
+                model: None,
+                serial: None,
+                enabled: true,
+                mode: Some("2560x1440@59.951".into()),
+                scale: Some(1.0),
+                position: Some([0, 0]),
+                transform: OutputTransform::Normal,
+                vrr: VrrMode::Off,
+                ..Default::default()
+            },
+            OutputRule {
+                connector: Some("DP-2".into()),
+                make: Some("Samsung Electric Company".into()),
+                model: Some("LC49G95T".into()),
+                serial: Some("H4ZT301461".into()),
+                enabled: true,
+                mode: Some("2560x1440@119.998".into()),
+                scale: Some(1.0),
+                position: Some([2560, 0]),
+                transform: OutputTransform::Rotate90,
+                vrr: VrrMode::OnDemand,
+                ..Default::default()
+            },
+            OutputRule {
+                connector: Some("HDMI-A-1".into()),
+                enabled: false,
+                ..Default::default()
+            },
+        ];
+        let dkdl = compile_displays_kdl(&rules);
+        assert!(!dkdl.contains("\n    on\n"));
+        assert!(dkdl.contains("off\n"));
+        assert!(dkdl.contains("variable-refresh-rate on-demand=true"));
+        assert!(dkdl.contains("transform \"90\""));
+        validate_candidate_dropin(&dkdl, true, None).unwrap();
+
+        let mut icfg = InputConfig::default();
+        icfg.focus.focus_follows_mouse = false;
+        icfg.mouse.natural_scroll = false;
+        icfg.touchpad.tap = false;
+        icfg.touchpad.dwt = false;
+        icfg.touchpad.natural_scroll = false;
+        icfg.touchpad.click_method = ClickMethod::None;
+        let ikdl = compile_input_kdl(&icfg);
+        assert!(!ikdl.contains("focus-follows-mouse"));
+        assert!(!ikdl.contains("natural-scroll"));
+        assert!(!ikdl.contains("false"));
+        validate_candidate_dropin(&ikdl, false, None).unwrap();
+    }
+
+    #[test]
+    fn detects_conflicts_and_workspace_pins_in_config_kdl() {
+        let dir = std::env::temp_dir().join(format!("depot-niri-conf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.kdl");
+        let sample = r#"
+output "DP-3" {
+    mode "2560x1440@59.951"
+}
+workspace "1" {
+    open-on-output "DP-3"
+}
+workspace "2" {
+    open-on-output "DP-2"
+}
+input {
+    keyboard {
+        numlock
+        repeat-delay 300
+        repeat-rate 50
+    }
+    focus-follows-mouse max-scroll-amount="0%"
+}
+"#;
+        std::fs::write(&path, sample).unwrap();
+        let conflicts = detect_conflicts_in(&path);
+        assert!(conflicts.iter().any(|c| c.key == "output" && c.line == 2));
+        assert!(conflicts.iter().any(|c| c.key == "input" && c.line == 11));
+        assert!(conflicts.iter().any(|c| c.key == DISPLAYS_FILE));
+        assert!(conflicts.iter().any(|c| c.key == INPUT_FILE));
+
+        let pins = parse_workspace_pins(sample);
+        assert_eq!(pins.get("DP-3"), Some(&vec!["1".to_owned()]));
+        assert_eq!(pins.get("DP-2"), Some(&vec!["2".to_owned()]));
+
+        let imported = parse_input_from_kdl(sample);
+        assert!(imported.keyboard.numlock);
+        assert_eq!(imported.keyboard.repeat_delay, 300);
+        assert_eq!(imported.keyboard.repeat_rate, 50);
+        assert!(imported.focus.focus_follows_mouse);
+        assert_eq!(imported.focus.max_scroll_amount_pct, Some(0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_staged_config_with_relative_include() {
+        let dir = std::env::temp_dir().join(format!("depot-niri-relinc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("extra.kdl"), "prefer-no-csd\n").unwrap();
+        let main = dir.join("config.kdl");
+        std::fs::write(
+            &main,
+            format!(
+                "include \"extra.kdl\"\ninclude optional=true \"{}\"\n",
+                DISPLAYS_FILE
+            ),
+        )
+        .unwrap();
+        let dkdl = compile_displays_kdl(&[OutputRule {
+            connector: Some("DP-1".into()),
+            enabled: true,
+            mode: Some("1920x1080@60.000".into()),
+            scale: Some(1.0),
+            position: Some([0, 0]),
+            ..Default::default()
+        }]);
+        validate_candidate_dropin(&dkdl, true, Some(&main)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imports_niri_defaults_semicolons_oneline_and_includes() {
+        let empty = parse_input_from_kdl("");
+        assert_eq!(empty.keyboard.layout, "");
+        assert_eq!(empty.keyboard.repeat_delay, 600);
+        assert_eq!(empty.keyboard.repeat_rate, 25);
+
+        let oneline = parse_input_from_kdl(
+            r#"input { keyboard { xkb { layout "de"; options "ctrl:nocaps"; }; numlock; }; touchpad { tap; }; }"#,
+        );
+        assert_eq!(oneline.keyboard.layout, "de");
+        assert_eq!(oneline.keyboard.options.as_deref(), Some("ctrl:nocaps"));
+        assert!(oneline.keyboard.numlock);
+        assert!(oneline.touchpad.tap);
+
+        let dir = std::env::temp_dir().join(format!("depot-niri-incinp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("extra-input.kdl"),
+            "input { keyboard { repeat-delay 220; }; }\n",
+        )
+        .unwrap();
+        let main = dir.join("config.kdl");
+        std::fs::write(&main, "include \"extra-input.kdl\"\n").unwrap();
+        let imported = import_input_from_config(&main);
+        assert_eq!(imported.keyboard.repeat_delay, 220);
+        assert_eq!(imported.keyboard.repeat_rate, 25);
+        assert_eq!(imported.keyboard.layout, "");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Block comments (inline and multi-line) and nested comments (R4-4).
+        let commented = parse_input_from_kdl(
+            "input {\n  keyboard {\n    repeat-delay 220 /* inline /* nested */ */\n    /*\n    numlock\n    */\n  }\n}\n",
+        );
+        assert_eq!(commented.keyboard.repeat_delay, 220);
+        assert!(!commented.keyboard.numlock);
+
+        // `VrrMode::Off` still emits VRR Off on capable outputs (R4-1).
+        let off_rule = OutputRule {
+            connector: Some("DP-1".into()),
+            enabled: true,
+            vrr: VrrMode::Off,
+            ..Default::default()
+        };
+        let actions_on = output_ipc_actions_for(&off_rule, true);
+        assert!(actions_on.contains(&serde_json::json!({
+            "Vrr": { "vrr": { "vrr": false, "on_demand": false } }
+        })));
+        let actions_off = output_ipc_actions_for(&off_rule, false);
+        assert!(!actions_off.iter().any(|a| a.get("Vrr").is_some()));
+    }
+}

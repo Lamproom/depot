@@ -18,16 +18,17 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
 
-Meta-CLI and standalone theme lamp for the [Lamproom](https://github.com/Lamproom) suite. Wraps `bar-anchor`'s shared app catalog and 8 WCAG-verified palettes into one CLI (`lamproom`, zero GTK dependency) and a Linux GTK4 layer-shell drawer (`lamproom-board`). It also ships the suite's Polkit password dialog (`lamproom-polkit`):
+Meta-CLI and Workbench control lamp for the [Lamproom](https://github.com/Lamproom) suite. Wraps `bar-anchor`'s shared app catalog and 8 WCAG-verified palettes plus a zero-GTK display/input backend (`depot-hw`) into one CLI (`lamproom`) and a 4-tab Linux GTK4 layer-shell workbench drawer (`lamproom-board`). It also ships the suite's Polkit password dialog (`lamproom-polkit`):
 
-- `lamproom bar`: emits a Waybar/Gantry JSON stream for the quiet `desk` theme lamp watching `theme.json`.
-- `lamproom toggle [--center]`: opens or closes `lamproom-board`, a 2x4 grid of self-previewing palette cards (`1-8` pick, `d` dark/light flip, `w` wallpaper toggle, `Esc` close).
-- `lamproom doctor [--json] [--fast] [--app <id>]`: runs shared checks once (compositor, bar host, deleted binaries after upgrades, duplicate `<app> bar` streams, `~/.local/bin` shadowing `/usr/bin`, theme sync, stale drawer sockets, failed user units, the Polkit agent) and fans out per-app `doctor` checks in parallel.
+- `lamproom bar`: emits a Waybar/Gantry JSON stream for the Depot lamp watching `theme.json` and `hw-status.json` (fallback gear glyph, quiet in dark/light, amber countdown during a display revert test, red `err` on config conflict or validation failure).
+- `lamproom toggle [--center] [--tab theme|displays|input|suite]`: opens or closes `lamproom-board`, switching between compact (`420px`) `Theme`/`Suite` tabs and wide (`740px`) `Displays`/`Input` tabs.
+- `lamproom display list|init|apply|confirm|revert|profile|watch`: inspects connected monitors, captures profiles into `~/.config/lamproom/hardware.toml`, compiles git-clean compositor drop-ins under `$XDG_STATE_HOME/lamproom/compositor/`, guards transient mode changes with an out-of-process 15-second rollback watchdog, and optionally watches hotplug events (`lamproom-display.service`).
+- `lamproom input show|init|set|apply|conflicts`: manages XKB keyboard layout/options, repeat delay and rate, NumLock, per-device pointer/touchpad libinput settings, focus-follows-mouse policy, and inline compositor config conflict detection.
+- `lamproom doctor [--json] [--fast] [--app <id>]`: runs shared checks once (compositor, bar host, deleted binaries after upgrades, duplicate `<app> bar` streams, `~/.local/bin` shadowing `/usr/bin`, theme sync, stale drawer sockets, failed user units, Polkit agent, and display/input drop-in validation) and fans out per-app `doctor` checks in parallel.
 - `lamproom status [--json]`: reports active theme, Gantry status, resident drawers, daemons, systemd unit states, duplicate bar streams, and total RSS.
 - `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, and updates Daypress.
-- `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps.
-
-- `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every drawer at once.
+- `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps (including compositor `include` snippets and optional `lamproom-display.service`).
+- `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every compact drawer at once.
 - `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims the screen behind it.
 - `lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>`: delegates to `lamproom-session` (Linux) for orchestrated Wayland startup, slice/env hygiene, crash recovery, guarded teardown, rolling live reload of upgraded binaries, and boot timeline reporting.
 
@@ -55,6 +56,21 @@ panel_alpha = 1.0       # drawer opacity, from 0.5 to 1.0
 ```
 
 The theme is not a config key: `lamproom theme` writes it to `$XDG_STATE_HOME/lamproom/theme.json` and `palette.css`, and the theme drawer keeps its own choices (wallpaper sync, the last dark and light palettes) in `$XDG_STATE_HOME/lamproom/prefs.json`.
+
+Display profiles and input policy live in `~/.config/lamproom/hardware.toml` (`LAMPROOM_HARDWARE_CONFIG` overrides). Compiled compositor drop-ins live outside dotfiles under `$XDG_STATE_HOME/lamproom/compositor/` (`niri-displays.kdl`, `niri-input.kdl`), pulled in via optional includes:
+
+```kdl
+include optional=true "~/.local/state/lamproom/compositor/niri-displays.kdl"
+include optional=true "~/.local/state/lamproom/compositor/niri-input.kdl"
+```
+
+## Hotplug watcher (optional)
+
+`lamproom-display.service` watches `zwlr_output_manager_v1` (with `wl_output` fallback on Niri) or Sway's `output` event stream, debounces bursts by `debounce_ms` (default 1500 ms), and applies matching profiles when `auto_switch = true`:
+
+```sh
+systemctl --user enable --now lamproom-display.service
+```
 
 ## Polkit agent
 

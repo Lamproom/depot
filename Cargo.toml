@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/depot-core",
+  "crates/depot-hw",
   "crates/depot",
   "crates/depot-session",
   "crates/depot-board",
@@ -9,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -17,7 +18,7 @@ repository = "https://github.com/Lamproom/depot"
 authors = ["Nathaniel Inman"]
 
 [workspace.dependencies]
-bar-anchor = { git = "https://github.com/Lamproom/bar-anchor", tag = "v0.10.2" }
+bar-anchor = { git = "https://github.com/Lamproom/bar-anchor", tag = "v0.11.0" }
 anyhow = "1"
 async-channel = "2"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }

@@ -347,7 +347,10 @@ fn run_shared_checks() -> Vec<Check> {
         #[cfg(target_os = "linux")]
         let session_h = scope.spawn(check_session_health);
 
-        let mut out = Vec::with_capacity(12);
+        #[cfg(target_os = "linux")]
+        let hw_h = scope.spawn(check_hardware);
+
+        let mut out = Vec::with_capacity(13);
         out.push(comp_h.join().expect("compositor check panicked"));
         out.extend(proc_h.join().expect("proc check panicked"));
         if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
@@ -365,6 +368,8 @@ fn run_shared_checks() -> Vec<Check> {
         out.push(polkit_h.join().expect("polkit check panicked"));
         #[cfg(target_os = "linux")]
         out.extend(session_h.join().expect("session check panicked"));
+        #[cfg(target_os = "linux")]
+        out.push(hw_h.join().expect("hardware check panicked"));
         out
     })
 }
@@ -457,6 +462,65 @@ fn check_session_health() -> Vec<Check> {
     }
 
     out
+}
+
+/// Checks display/input drop-in includes, conflicts, validation, and the
+/// optional `lamproom-display.service` hotplug watcher.
+#[cfg(target_os = "linux")]
+fn check_hardware() -> Check {
+    let check = |level, detail: String| Check {
+        name: "hardware".into(),
+        level,
+        detail,
+    };
+    let Ok(backend) = depot_hw::detect_backend() else {
+        return check(
+            Level::Info,
+            "no display/input backend for this compositor".into(),
+        );
+    };
+    let cfg = depot_hw::model::HardwareConfig::load();
+    let has_displays = !cfg.displays.profiles.is_empty()
+        || backend.displays_dropin_path().is_some_and(|p| p.exists());
+    let has_input = cfg.input.is_some() || backend.input_dropin_path().is_some_and(|p| p.exists());
+    if !has_displays && !has_input {
+        return check(
+            Level::Info,
+            "not initialized; run `lamproom display init --write` to opt in".into(),
+        );
+    }
+    let conflicts = depot_hw::backend::active_conflicts(backend.as_ref(), &cfg);
+    if !conflicts.is_empty() {
+        let first = &conflicts[0];
+        let loc = if first.line > 0 {
+            format!("{}:{}", first.file.display(), first.line)
+        } else {
+            first.file.display().to_string()
+        };
+        return check(
+            Level::Warn,
+            format!(
+                "{} conflict(s) (first: {} at {loc}); run `lamproom input conflicts`",
+                conflicts.len(),
+                first.key
+            ),
+        );
+    }
+    if let Err(e) = backend.validate_current() {
+        return check(Level::Fail, format!("{e:#}"));
+    }
+    let units = proc::query_user_units(&["lamproom-display.service"]);
+    let watch_state = units
+        .get("lamproom-display.service")
+        .and_then(|u| u.active_state.as_deref())
+        .unwrap_or("off");
+    check(
+        Level::Ok,
+        format!(
+            "{} includes clean (hotplug watch: {watch_state})",
+            backend.version_label()
+        ),
+    )
 }
 
 /// The Polkit agent is optional: another one may serve the session, so only a

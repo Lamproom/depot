@@ -1,40 +1,90 @@
-//! GTK4 layer-shell drawer rendering the 8 self-previewing Lamproom theme cards.
+//! GTK4 layer-shell workbench drawer hosting Theme, Displays, Input, and Suite tabs.
 
-use crate::prefs::ThemePrefs;
+use crate::displays_tab::DisplaysTab;
+use crate::input_tab::InputTab;
+use crate::suite_tab::SuiteTab;
+use crate::theme_tab::ThemeTab;
 use bar_anchor::Anchor;
-use bar_anchor::config::{Config, Scale, ScrimMode};
 use bar_anchor::drawer::{Close, Drawer, Options, ToggleAction};
 use bar_anchor::keys::{self, Press};
 use bar_anchor::palette::{self, Palette, ThemeId, hex};
-use bar_anchor::widgets::{Footer, Header, Status, label};
-use gtk::prelude::*;
-use gtk::{gdk, glib};
-use std::cell::{Cell, RefCell};
-use std::os::unix::process::CommandExt;
+use bar_anchor::widgets::{Footer, Header, Status, Tabs};
+use gtk::{cairo, gdk, glib, prelude::*};
+use std::cell::Cell;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const DRAWER_WIDTH: f64 = 392.0;
-const DRAWER_MAX_HEIGHT: f64 = 0.85;
+const COMPACT_WIDTH: f64 = 420.0;
+const WIDE_WIDTH: f64 = 740.0;
+const DRAWER_MAX_HEIGHT: f64 = 0.88;
 const DRAWER_GAP: f64 = 8.0;
-const DAYPRESS_DEBOUNCE: Duration = Duration::from_millis(300);
-const ICON: &str = "\u{25d0}";
 
-const HINTS: [(&str, &str); 5] = [
-    ("1-8", "theme"),
-    ("s", "scale"),
-    ("b", "scrim"),
-    ("d", "flip"),
-    ("Esc", "close"),
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Theme,
+    Displays,
+    Input,
+    Suite,
+}
+
+impl Tab {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "theme" | "themes" | "desk" => Some(Self::Theme),
+            "display" | "displays" | "monitor" | "monitors" => Some(Self::Displays),
+            "input" | "keyboard" | "mouse" => Some(Self::Input),
+            "suite" | "doctor" | "health" => Some(Self::Suite),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::Displays => "displays",
+            Self::Input => "input",
+            Self::Suite => "suite",
+        }
+    }
+
+    fn base_width(self) -> f64 {
+        match self {
+            Self::Theme | Self::Suite => COMPACT_WIDTH,
+            Self::Displays | Self::Input => WIDE_WIDTH,
+        }
+    }
+
+    fn hints(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Theme => &[
+                ("1-8", "theme"),
+                ("s", "scale"),
+                ("b", "scrim"),
+                ("d", "flip"),
+                ("Esc", "close"),
+            ],
+            Self::Displays => &[
+                ("drag", "move"),
+                ("i", "identify"),
+                ("Enter", "keep"),
+                ("Esc", "revert/close"),
+            ],
+            Self::Input => &[("Tab", "fields"), ("Ctrl+1-4", "tabs"), ("Esc", "close")],
+            Self::Suite => &[("Ctrl+1-4", "tabs"), ("Esc", "close")],
+        }
+    }
+}
 
 pub enum Msg {
     OtherDrawerOpened,
-    Control { cmd: String, anchor: Option<Anchor> },
+    Control {
+        cmd: String,
+        anchor: Option<Anchor>,
+        tab: Option<Tab>,
+    },
     Refresh,
 }
 
@@ -77,196 +127,167 @@ fn app_css() -> String {
     css
 }
 
-fn dot(class: &str) -> gtk::Box {
-    let d = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    d.add_css_class("pc-dot");
-    d.add_css_class(class);
-    d.set_size_request(6, 6);
-    d.set_valign(gtk::Align::Center);
-    d
+/// Draws Candidate A ("Workbench Sliders") header instrument.
+fn draw_sliders_icon(cr: &cairo::Context, w: f64, h: f64, tone: Status) {
+    let p = Palette::for_theme(palette::active_theme());
+    let cy = h * 0.5;
+    let x0 = 2.0;
+    let x1 = w - 2.0;
+    let accent = match tone {
+        Status::Caution => p.caution,
+        Status::Stop => p.stop,
+        Status::Go => p.go,
+        _ => p.accent,
+    };
+
+    cr.set_line_cap(cairo::LineCap::Round);
+    let tracks = [
+        (cy - 6.0, x0 + (x1 - x0) * 0.72, false),
+        (cy, x0 + (x1 - x0) * 0.34, true),
+        (cy + 6.0, x0 + (x1 - x0) * 0.64, false),
+    ];
+
+    for (y, kx, solid) in tracks {
+        cr.set_line_width(1.6);
+        let col = if solid { accent } else { p.fg };
+        let alpha = if solid { 0.95 } else { 0.78 };
+        cr.set_source_rgba(
+            col.0 as f64 / 255.0,
+            col.1 as f64 / 255.0,
+            col.2 as f64 / 255.0,
+            alpha,
+        );
+        cr.move_to(x0, y);
+        cr.line_to(x1, y);
+        let _ = cr.stroke();
+
+        cr.arc(kx, y, 2.5, 0.0, std::f64::consts::TAU);
+        if solid {
+            cr.set_source_rgba(
+                accent.0 as f64 / 255.0,
+                accent.1 as f64 / 255.0,
+                accent.2 as f64 / 255.0,
+                1.0,
+            );
+            let _ = cr.fill();
+        } else {
+            cr.set_source_rgba(
+                p.menu.0 as f64 / 255.0,
+                p.menu.1 as f64 / 255.0,
+                p.menu.2 as f64 / 255.0,
+                1.0,
+            );
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(
+                p.bright.0 as f64 / 255.0,
+                p.bright.1 as f64 / 255.0,
+                p.bright.2 as f64 / 255.0,
+                0.95,
+            );
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+        }
+    }
 }
 
 pub struct Board {
     drawer: Rc<Drawer>,
     header: Header,
-    wp_switch: gtk::Switch,
-    cards: Vec<(ThemeId, gtk::Button)>,
-    scale_btns: Vec<(Scale, gtk::Button)>,
-    scrim_btns: Vec<(ScrimMode, gtk::Button)>,
-    prefs: RefCell<ThemePrefs>,
-    cfg: RefCell<Config>,
-    syncing_switch: Cell<bool>,
-    shooting: Cell<bool>,
-    daypress_timer: RefCell<Option<glib::SourceId>>,
-    daypress_pending: Rc<Cell<bool>>,
-}
-
-impl Drop for Board {
-    fn drop(&mut self) {
-        self.cancel_daypress();
-    }
-}
-
-fn seg_button(text: &str) -> gtk::Button {
-    let btn = gtk::Button::with_label(text);
-    btn.add_css_class("seg");
-    btn.set_focus_on_click(false);
-    btn.set_hexpand(true);
-    btn
-}
-
-fn seg_row(title: &str) -> (gtk::Box, gtk::Label, gtk::Box) {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.add_css_class("seg-row");
-    let lbl = label(title, &["seg-label"]);
-    lbl.set_halign(gtk::Align::Start);
-    lbl.set_valign(gtk::Align::Center);
-    lbl.set_width_chars(6);
-    let group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-    group.add_css_class("seg-group");
-    group.set_hexpand(true);
-    group.set_homogeneous(true);
-    row.append(&lbl);
-    row.append(&group);
-    (row, lbl, group)
+    icon_area: gtk::DrawingArea,
+    icon_tone: Rc<Cell<Status>>,
+    tabs: Tabs<Tab>,
+    stack: gtk::Stack,
+    footer: Footer,
+    theme_tab: Rc<ThemeTab>,
+    displays_tab: Rc<DisplaysTab>,
+    input_tab: Rc<InputTab>,
+    suite_tab: Rc<SuiteTab>,
+    active_tab: Cell<Tab>,
 }
 
 impl Board {
-    pub fn new(app: &gtk::Application, shot: bool) -> Rc<Self> {
-        let prefs = ThemePrefs::load();
-        let cfg = Config::load();
-
+    pub fn new(app: &gtk::Application, shot: bool, initial_tab: Tab) -> Rc<Self> {
         let header = Header::new("LAMPROOM");
-        header.lamp.set_text(ICON);
-        header.set_sub("Suite theme");
+        header.lamp.set_visible(false);
+        header.set_sub("Workbench");
 
-        let sec_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let sec_lbl = label("THEMES (8)", &["section"]);
-        sec_lbl.set_hexpand(true);
-        sec_lbl.set_halign(gtk::Align::Start);
+        let icon_tone = Rc::new(Cell::new(Status::Frost));
+        let icon_area = gtk::DrawingArea::new();
+        icon_area.set_content_width(22);
+        icon_area.set_content_height(20);
+        icon_area.set_valign(gtk::Align::Center);
+        let tone_draw = icon_tone.clone();
+        icon_area.set_draw_func(move |_, cr, w, h| {
+            draw_sliders_icon(cr, w as f64, h as f64, tone_draw.get());
+        });
+        header.root.prepend(&icon_area);
 
-        let wp_lbl = label("Wallpaper", &["wp-label"]);
-        wp_lbl.set_valign(gtk::Align::Center);
-        let wp_switch = gtk::Switch::new();
-        wp_switch.set_active(prefs.wallpaper_sync);
-        wp_switch.set_focus_on_click(false);
-        wp_switch.set_valign(gtk::Align::Center);
-        wp_switch.set_tooltip_text(Some("Also re-render Daypress wallpaper on switch"));
+        let tabs = Tabs::new(
+            &[
+                (Tab::Theme, "Theme"),
+                (Tab::Displays, "Displays"),
+                (Tab::Input, "Input"),
+                (Tab::Suite, "Suite"),
+            ],
+            false,
+        );
 
-        sec_row.append(&sec_lbl);
-        sec_row.append(&wp_lbl);
-        sec_row.append(&wp_switch);
+        let stack = gtk::Stack::new();
+        stack.set_transition_type(gtk::StackTransitionType::None);
+        stack.set_vhomogeneous(false);
+        stack.set_hhomogeneous(false);
 
-        let grid = gtk::Grid::new();
-        grid.set_column_spacing(7);
-        grid.set_row_spacing(7);
-        grid.set_column_homogeneous(true);
+        let weak_self: Rc<std::cell::RefCell<Option<std::rc::Weak<Board>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let mk_sync = {
+            let ws = weak_self.clone();
+            move || {
+                if let Some(b) = ws.borrow().as_ref().and_then(|w| w.upgrade()) {
+                    b.sync_header_and_badges();
+                }
+            }
+        };
 
-        let mut cards = Vec::with_capacity(ThemeId::ALL.len());
-        for (i, id) in ThemeId::ALL.into_iter().enumerate() {
-            let btn = gtk::Button::new();
-            btn.add_css_class("pcard");
-            btn.add_css_class(&format!("pcard-{}", id.as_str()));
-            btn.set_focus_on_click(false);
-            btn.set_tooltip_text(Some(&format!(
-                "{} ({}) - press {}",
-                id.label(),
-                if id.is_light() { "light" } else { "dark" },
-                i + 1
-            )));
+        let open_disp_ws = weak_self.clone();
+        let theme_tab = ThemeTab::new(shot, mk_sync.clone(), move || {
+            if let Some(b) = open_disp_ws.borrow().as_ref().and_then(|w| w.upgrade()) {
+                b.select_tab(Tab::Displays);
+            }
+        });
+        let open_theme_ws = weak_self.clone();
+        let displays_tab = DisplaysTab::new(shot, mk_sync.clone(), move || {
+            if let Some(b) = open_theme_ws.borrow().as_ref().and_then(|w| w.upgrade()) {
+                b.select_tab(Tab::Theme);
+            }
+        });
+        let input_tab = InputTab::new(shot, mk_sync);
+        let suite_tab = SuiteTab::new(shot);
 
-            let inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
-
-            let tile = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            tile.add_css_class("pc-tile");
-            let dots = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-            dots.set_hexpand(true);
-            dots.set_valign(gtk::Align::Center);
-            dots.append(&dot("pc-dot-go"));
-            dots.append(&dot("pc-dot-caution"));
-            dots.append(&dot("pc-dot-stop"));
-            let pill = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            pill.add_css_class("pc-pill");
-            pill.set_size_request(24, 4);
-            pill.set_valign(gtk::Align::Center);
-            tile.append(&dots);
-            tile.append(&pill);
-
-            let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-            bottom.add_css_class("pc-bottom");
-            let key = label(&(i + 1).to_string(), &["pc-key"]);
-            key.set_valign(gtk::Align::Center);
-            let name = label(id.label(), &["pc-name"]);
-            name.set_hexpand(true);
-            name.set_halign(gtk::Align::Start);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            let mode = label(if id.is_light() { "light" } else { "dark" }, &["pc-mode"]);
-            mode.set_valign(gtk::Align::Center);
-            bottom.append(&key);
-            bottom.append(&name);
-            bottom.append(&mode);
-
-            inner.append(&tile);
-            inner.append(&bottom);
-            btn.set_child(Some(&inner));
-
-            let col = (i % 2) as i32;
-            let row = (i / 2) as i32;
-            grid.attach(&btn, col, row, 1, 1);
-            cards.push((id, btn));
-        }
-
-        let drawer_sec = label("DRAWER", &["section"]);
-        drawer_sec.set_halign(gtk::Align::Start);
-
-        let (scale_row, scale_lbl, scale_group) = seg_row("Scale");
-        scale_lbl.set_tooltip_text(Some("Suite drawer font scale and auto-width (key: s)"));
-        let mut scale_btns = Vec::with_capacity(Scale::PRESETS.len());
-        for scale in Scale::PRESETS {
-            let short = match scale {
-                Scale::Default => "Default",
-                Scale::Comfort => "Comfort",
-                Scale::Large => "Large",
-                Scale::Custom(_) => "Custom",
-            };
-            let btn = seg_button(short);
-            btn.set_tooltip_text(Some(&scale.label()));
-            scale_group.append(&btn);
-            scale_btns.push((scale, btn));
-        }
-
-        let (scrim_row, scrim_lbl, scrim_group) = seg_row("Scrim");
-        scrim_lbl.set_tooltip_text(Some("Backdrop scrim intensity behind drawers (key: b)"));
-        let mut scrim_btns = Vec::with_capacity(ScrimMode::ALL.len());
-        for mode in ScrimMode::ALL {
-            let btn = seg_button(mode.label());
-            btn.set_tooltip_text(Some(&format!("Backdrop scrim: {}", mode.label())));
-            scrim_group.append(&btn);
-            scrim_btns.push((mode, btn));
-        }
+        stack.add_named(&theme_tab.root, Some(Tab::Theme.as_str()));
+        stack.add_named(&displays_tab.root, Some(Tab::Displays.as_str()));
+        stack.add_named(&input_tab.root, Some(Tab::Input.as_str()));
+        stack.add_named(&suite_tab.root, Some(Tab::Suite.as_str()));
 
         let footer = Footer::new();
-        footer.set_hints(&HINTS);
+        footer.set_hints(initial_tab.hints());
 
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 9);
         panel.add_css_class("panel");
         panel.append(&header.root);
-        panel.append(&sec_row);
-        panel.append(&grid);
-        panel.append(&drawer_sec);
-        panel.append(&scale_row);
-        panel.append(&scrim_row);
+        panel.append(tabs.widget());
+        panel.append(&stack);
         panel.append(footer.widget());
 
-        let defaults = Options::new("lamproom", "Theme");
+        let init_w = initial_tab.base_width();
+        let defaults = Options::new("lamproom", "Depot");
         let drawer = Drawer::new(
             app,
             &panel,
             Options {
                 layer: defaults.layer && !shot,
-                plain_size: (440, 510),
+                plain_size: (init_w as i32 + 24, 620),
                 join_drawers: !shot && std::env::var_os("BAR_ANCHOR_RUNTIME_DIR").is_none(),
-                width: DRAWER_WIDTH,
+                width: init_w,
                 max_height: DRAWER_MAX_HEIGHT,
                 gap: DRAWER_GAP,
                 ..defaults
@@ -277,186 +298,144 @@ impl Board {
         let board = Rc::new(Self {
             drawer,
             header,
-            wp_switch,
-            cards,
-            scale_btns,
-            scrim_btns,
-            prefs: RefCell::new(prefs),
-            cfg: RefCell::new(cfg),
-            syncing_switch: Cell::new(false),
-            shooting: Cell::new(shot),
-            daypress_timer: RefCell::new(None),
-            daypress_pending: Rc::new(Cell::new(false)),
+            icon_area,
+            icon_tone,
+            tabs,
+            stack,
+            footer,
+            theme_tab,
+            displays_tab,
+            input_tab,
+            suite_tab,
+            active_tab: Cell::new(initial_tab),
         });
+        *weak_self.borrow_mut() = Some(Rc::downgrade(&board));
         board.connect();
+        board.select_tab(initial_tab);
         board.refresh();
         board
     }
 
     fn connect(self: &Rc<Self>) {
-        for (id, btn) in &self.cards {
-            let id = *id;
-            let w = Rc::downgrade(self);
-            btn.connect_clicked(move |_| {
-                if let Some(b) = w.upgrade() {
-                    b.apply_theme(id);
-                }
-            });
-        }
-
-        for (scale, btn) in &self.scale_btns {
-            let scale = *scale;
-            let w = Rc::downgrade(self);
-            btn.connect_clicked(move |_| {
-                if let Some(b) = w.upgrade() {
-                    b.apply_scale(scale);
-                }
-            });
-        }
-
-        for (mode, btn) in &self.scrim_btns {
-            let mode = *mode;
-            let w = Rc::downgrade(self);
-            btn.connect_clicked(move |_| {
-                if let Some(b) = w.upgrade() {
-                    b.apply_scrim(mode);
-                }
-            });
-        }
+        let w = Rc::downgrade(self);
+        self.tabs.connect_selected(move |tab| {
+            if let Some(b) = w.upgrade() {
+                b.select_tab(tab);
+            }
+        });
 
         let w = Rc::downgrade(self);
-        self.wp_switch.connect_state_set(move |_, active| {
-            if let Some(b) = w.upgrade()
-                && !b.syncing_switch.get()
-            {
-                let mut prefs = b.prefs.borrow_mut();
-                prefs.wallpaper_sync = active;
-                let _ = prefs.save();
-                if !active {
-                    b.cancel_daypress();
+        let keys = keys::attach(self.drawer.window(), move |press| match w.upgrade() {
+            Some(b) => b.on_key(press),
+            None => glib::Propagation::Proceed,
+        });
+        let w = Rc::downgrade(self);
+        keys.connect_chords(move |press| {
+            let Some(b) = w.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if press.mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                let target = match press.key {
+                    gdk::Key::_1 | gdk::Key::KP_1 => Some(Tab::Theme),
+                    gdk::Key::_2 | gdk::Key::KP_2 => Some(Tab::Displays),
+                    gdk::Key::_3 | gdk::Key::KP_3 => Some(Tab::Input),
+                    gdk::Key::_4 | gdk::Key::KP_4 => Some(Tab::Suite),
+                    _ => None,
+                };
+                if let Some(t) = target {
+                    b.select_tab(t);
+                    return glib::Propagation::Stop;
                 }
             }
             glib::Propagation::Proceed
         });
+    }
 
-        let w = Rc::downgrade(self);
-        keys::attach(self.drawer.window(), move |press| match w.upgrade() {
-            Some(b) => b.on_key(press),
-            None => glib::Propagation::Proceed,
-        });
+    fn focus_in_entry(&self) -> bool {
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(self.drawer.window()) else {
+            return false;
+        };
+        let mut cur = Some(focus);
+        while let Some(w) = cur {
+            if w.is::<gtk::Editable>() || w.is::<gtk::Text>() {
+                return true;
+            }
+            cur = w.parent();
+        }
+        false
     }
 
     fn on_key(self: &Rc<Self>, press: Press) -> glib::Propagation {
+        // Never let Escape close the drawer while a display revert countdown is active,
+        // even if an entry or spin button still holds focus.
+        if self.displays_tab.has_pending_revert()
+            && matches!(
+                press.key,
+                gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter
+            )
+        {
+            if !press.fresh {
+                return glib::Propagation::Stop;
+            }
+            if matches!(press.key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && self.displays_tab.revert_button_focused()
+            {
+                return glib::Propagation::Proceed;
+            }
+            gtk::prelude::GtkWindowExt::set_focus(self.drawer.window(), None::<&gtk::Widget>);
+            self.select_tab(Tab::Displays);
+            if self.displays_tab.handle_key(press.key, press.letter()) {
+                return glib::Propagation::Stop;
+            }
+        }
+
+        let typing = self.focus_in_entry();
+        if typing {
+            if matches!(press.key, gdk::Key::Escape) {
+                gtk::prelude::GtkWindowExt::set_focus(self.drawer.window(), None::<&gtk::Widget>);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+
         if matches!(press.key, gdk::Key::Escape) {
             self.hide(Close::Escape);
             return glib::Propagation::Stop;
         }
-        if let Some(ch) = press.letter() {
-            match ch {
-                '1'..='8' => {
-                    let idx = (ch as u8 - b'1') as usize;
-                    if let Some(id) = ThemeId::ALL.get(idx).copied() {
-                        self.apply_theme(id);
-                        return glib::Propagation::Stop;
-                    }
-                }
-                's' => {
-                    let next = self.cfg.borrow().scale.next();
-                    self.apply_scale(next);
+
+        match self.active_tab.get() {
+            Tab::Theme => {
+                if let Some(ch) = press.letter()
+                    && self.theme_tab.handle_key(ch)
+                {
                     return glib::Propagation::Stop;
                 }
-                'b' => {
-                    let next = self.cfg.borrow().scrim.next();
-                    self.apply_scrim(next);
-                    return glib::Propagation::Stop;
-                }
-                'd' => {
-                    let active = palette::active_theme();
-                    let next = self.prefs.borrow().flip_target(active);
-                    self.apply_theme(next);
-                    return glib::Propagation::Stop;
-                }
-                'w' => {
-                    let next = !self.wp_switch.is_active();
-                    self.wp_switch.set_active(next);
-                    return glib::Propagation::Stop;
-                }
-                _ => {}
             }
+            Tab::Displays => {
+                if self.displays_tab.handle_key(press.key, press.letter()) {
+                    return glib::Propagation::Stop;
+                }
+            }
+            Tab::Input | Tab::Suite => {}
         }
         glib::Propagation::Proceed
     }
 
-    fn apply_scale(self: &Rc<Self>, scale: Scale) {
-        let mut cfg = self.cfg.borrow().clone();
-        cfg.scale = scale;
-        self.apply_config(cfg);
-    }
-
-    fn apply_scrim(self: &Rc<Self>, mode: ScrimMode) {
-        let mut cfg = self.cfg.borrow().clone();
-        cfg.scrim = mode;
-        self.apply_config(cfg);
-    }
-
-    fn apply_config(self: &Rc<Self>, cfg: Config) {
-        if !self.shooting.get()
-            && let Err(e) = cfg.apply()
-        {
-            eprintln!("lamproom-board: apply drawer config failed: {e:#}");
-            return;
+    pub fn select_tab(self: &Rc<Self>, tab: Tab) {
+        self.active_tab.set(tab);
+        self.tabs.select(tab);
+        self.stack.set_visible_child_name(tab.as_str());
+        self.footer.set_hints(tab.hints());
+        gtk::prelude::GtkWindowExt::set_focus(self.drawer.window(), None::<&gtk::Widget>);
+        self.drawer
+            .set_geometry(tab.base_width(), DRAWER_MAX_HEIGHT, DRAWER_GAP);
+        match tab {
+            Tab::Theme => self.theme_tab.refresh(),
+            Tab::Displays => self.displays_tab.sync_external(),
+            Tab::Input => self.input_tab.sync_external(),
+            Tab::Suite => self.suite_tab.refresh(),
         }
-        *self.cfg.borrow_mut() = cfg.clone();
-        let active = palette::active_theme();
-        let wp = self.prefs.borrow().wallpaper_sync;
-        self.render_state(active, wp, &cfg);
-    }
-
-    fn apply_theme(self: &Rc<Self>, id: ThemeId) {
-        if self.shooting.get() {
-            let cfg = self.cfg.borrow().clone();
-            self.render_state(id, self.prefs.borrow().wallpaper_sync, &cfg);
-            return;
-        }
-        let sync_wp = {
-            let mut prefs = self.prefs.borrow_mut();
-            prefs.record(id);
-            let _ = prefs.save();
-            prefs.wallpaper_sync
-        };
-        if let Err(e) = palette::write_active(id) {
-            eprintln!("lamproom-board: apply theme failed: {e:#}");
-            return;
-        }
-        if sync_wp && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none() {
-            self.schedule_daypress(id);
-        } else {
-            self.cancel_daypress();
-        }
-        let cfg = self.cfg.borrow().clone();
-        self.render_state(id, sync_wp, &cfg);
-    }
-
-    fn cancel_daypress(&self) {
-        if let Some(src) = self.daypress_timer.borrow_mut().take() {
-            src.remove();
-        }
-        self.daypress_pending.set(false);
-    }
-
-    fn schedule_daypress(self: &Rc<Self>, id: ThemeId) {
-        self.cancel_daypress();
-        self.daypress_pending.set(true);
-        let w = Rc::downgrade(self);
-        let src = glib::timeout_add_local_once(DAYPRESS_DEBOUNCE, move || {
-            if let Some(b) = w.upgrade() {
-                // Already firing; clear handle without calling remove().
-                b.daypress_timer.borrow_mut().take();
-                b.daypress_pending.set(false);
-                spawn_daypress_theme(id);
-            }
-        });
-        *self.daypress_timer.borrow_mut() = Some(src);
+        self.sync_header_and_badges();
     }
 
     pub fn open_flag(&self) -> Arc<AtomicBool> {
@@ -464,36 +443,47 @@ impl Board {
     }
 
     pub fn enable_idle_exit(&self, app: &gtk::Application, timeout: Duration) {
-        let pending = self.daypress_pending.clone();
+        let daypress = self.theme_tab.daypress_pending_flag();
+        let revert = self.displays_tab.pending_revert_flag();
         self.drawer
-            .enable_idle_exit(app, timeout, move || !pending.get());
+            .enable_idle_exit(app, timeout, move || !daypress.get() && !revert.get());
     }
 
     pub fn handle(self: &Rc<Self>, msg: Msg) {
         match msg {
             Msg::OtherDrawerOpened => self.hide(Close::OtherDrawer),
-            Msg::Control { cmd, anchor } => match cmd.as_str() {
-                "toggle" => match self.drawer.toggle(true) {
-                    ToggleAction::Hide => self.hide(Close::Asked),
-                    ToggleAction::Open | ToggleAction::Switch => self.open(anchor),
-                    ToggleAction::Ignore => {}
-                },
-                "show" => self.open(anchor),
+            Msg::Control { cmd, anchor, tab } => match cmd.as_str() {
+                "toggle" => {
+                    let same_view = tab.is_none_or(|t| t == self.active_tab.get());
+                    if let Some(t) = tab {
+                        self.select_tab(t);
+                    }
+                    match self.drawer.toggle(same_view) {
+                        ToggleAction::Hide => self.hide(Close::Asked),
+                        ToggleAction::Open | ToggleAction::Switch => self.open(anchor, tab),
+                        ToggleAction::Ignore => {}
+                    }
+                }
+                "show" => self.open(anchor, tab),
                 "hide" => self.hide(Close::Asked),
-                _ => self.open(anchor),
+                _ => self.open(anchor, tab),
             },
             Msg::Refresh => {
                 if self.drawer.is_open() {
-                    self.refresh();
+                    self.sync_external();
                 }
             }
         }
     }
 
-    fn open(self: &Rc<Self>, anchor: Option<Anchor>) {
+    fn open(self: &Rc<Self>, anchor: Option<Anchor>, tab: Option<Tab>) {
+        if let Some(t) = tab {
+            self.select_tab(t);
+        }
         let b = self.clone();
         self.drawer.open(anchor, move |_| {
             b.refresh();
+            gtk::prelude::GtkWindowExt::set_focus(b.drawer.window(), None::<&gtk::Widget>);
         });
     }
 
@@ -502,46 +492,73 @@ impl Board {
     }
 
     fn refresh(&self) {
-        let prefs = ThemePrefs::load();
-        let wp = prefs.wallpaper_sync;
-        *self.prefs.borrow_mut() = prefs;
-        let cfg = Config::load();
-        *self.cfg.borrow_mut() = cfg.clone();
-        let active = palette::active_theme();
-        self.render_state(active, wp, &cfg);
+        self.theme_tab.refresh();
+        self.displays_tab.refresh();
+        self.input_tab.refresh();
+        self.suite_tab.refresh();
+        self.displays_tab.redraw_canvas();
+        self.input_tab.redraw_charts();
+        self.sync_header_and_badges();
     }
 
-    fn render_state(&self, active: ThemeId, wp: bool, cfg: &Config) {
+    fn sync_external(&self) {
+        self.theme_tab.refresh();
+        self.displays_tab.sync_external();
+        self.input_tab.sync_external();
+        self.suite_tab.refresh();
+        self.displays_tab.redraw_canvas();
+        self.input_tab.redraw_charts();
+        self.sync_header_and_badges();
+    }
+
+    fn sync_header_and_badges(&self) {
+        let active = palette::active_theme();
         let mode = if active.is_light() { "light" } else { "dark" };
-        self.header
-            .set_sub(&format!("Suite theme ({})", active.as_str()));
-        self.header.set_tone(Status::Frost, mode);
+        let hw = depot_hw::status::HwBarStatus::load();
+        let profile = self
+            .displays_tab
+            .active_profile()
+            .or_else(|| hw.active_profile.clone())
+            .unwrap_or_else(|| "unmatched".into());
 
-        self.syncing_switch.set(true);
-        self.wp_switch.set_active(wp);
-        self.syncing_switch.set(false);
+        if let Some(secs) = self
+            .displays_tab
+            .revert_secs_left()
+            .or_else(|| hw.revert_secs_left())
+        {
+            if self.focus_in_entry() {
+                gtk::prelude::GtkWindowExt::set_focus(self.drawer.window(), None::<&gtk::Widget>);
+            }
+            self.header
+                .set_sub(&format!("Keep display changes? ({secs}s left)"));
+            self.header
+                .set_tone(Status::Caution, &format!("revert {secs}s"));
+            self.icon_tone.set(Status::Caution);
+        } else if let Some(err) = hw.validation_error.as_deref() {
+            self.header.set_sub(err);
+            self.header.set_tone(Status::Stop, "err");
+            self.icon_tone.set(Status::Stop);
+        } else if self.displays_tab.has_alert() || self.input_tab.has_alert() {
+            self.header
+                .set_sub(&format!("Workbench · {} · {profile}", active.as_str()));
+            self.header.set_tone(Status::Caution, "conflict");
+            self.icon_tone.set(Status::Caution);
+        } else {
+            self.header
+                .set_sub(&format!("Workbench · {} · {profile}", active.as_str()));
+            self.header.set_tone(Status::Frost, mode);
+            self.icon_tone.set(Status::Frost);
+        }
 
-        for (id, btn) in &self.cards {
-            if *id == active {
-                btn.add_css_class("active");
-            } else {
-                btn.remove_css_class("active");
-            }
-        }
-        for (scale, btn) in &self.scale_btns {
-            if *scale == cfg.scale {
-                btn.add_css_class("active");
-            } else {
-                btn.remove_css_class("active");
-            }
-        }
-        for (scrim, btn) in &self.scrim_btns {
-            if *scrim == cfg.scrim {
-                btn.add_css_class("active");
-            } else {
-                btn.remove_css_class("active");
-            }
-        }
+        let cnt = self.displays_tab.output_count();
+        self.tabs.set_badge(
+            Tab::Displays,
+            (cnt > 0).then_some(cnt),
+            self.displays_tab.has_alert(),
+        );
+        self.tabs
+            .set_badge(Tab::Input, None, self.input_tab.has_alert());
+        self.icon_area.queue_draw();
     }
 
     pub fn quit(&self, app: &gtk::Application) {
@@ -552,22 +569,9 @@ impl Board {
         let b = self.clone();
         self.drawer.open(None, move |_| {
             b.refresh();
+            gtk::prelude::GtkWindowExt::set_focus(b.drawer.window(), None::<&gtk::Widget>);
         });
-        self.drawer.shoot(out, Duration::from_millis(250), app);
-    }
-}
-
-fn spawn_daypress_theme(id: ThemeId) {
-    let mut cmd = Command::new("daypress");
-    cmd.args(["theme", id.daypress_name()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    if let Ok(mut child) = cmd.spawn() {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        self.drawer.shoot(out, Duration::from_millis(320), app);
     }
 }
 
@@ -576,13 +580,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_css_for_all_eight_themes() {
-        let css = app_css();
-        for id in ThemeId::ALL {
-            assert!(css.contains(&format!(".pcard-{}", id.as_str())));
-        }
-        assert!(css.contains(".seg-group"));
-        assert!(css.contains("window.drawer.scale-comfort"));
-        assert!(css.contains("window.drawer.scale-large"));
+    fn tab_parsing_accepts_aliases() {
+        assert_eq!(Tab::parse("theme"), Some(Tab::Theme));
+        assert_eq!(Tab::parse("displays"), Some(Tab::Displays));
+        assert_eq!(Tab::parse("monitor"), Some(Tab::Displays));
+        assert_eq!(Tab::parse("input"), Some(Tab::Input));
+        assert_eq!(Tab::parse("keyboard"), Some(Tab::Input));
+        assert_eq!(Tab::parse("suite"), Some(Tab::Suite));
+        assert_eq!(Tab::parse("health"), Some(Tab::Suite));
+        assert_eq!(Tab::parse("bad"), None);
     }
 }

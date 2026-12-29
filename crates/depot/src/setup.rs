@@ -83,6 +83,20 @@ pub fn run(args: &[String]) -> Result<i32> {
     if proc::find_in_path("lamproom-session").is_some() {
         manual_hints.push(("Session", "lamproom session setup --apply"));
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(backend) = depot_hw::detect_backend() {
+        let conflicts = backend.detect_conflicts();
+        if !conflicts.is_empty() {
+            manual_hints.push((
+                "Depot HW",
+                "add compositor includes (run `lamproom input conflicts` for exact lines)",
+            ));
+        }
+        manual_hints.push((
+            "Hotplug",
+            "optional: systemctl --user enable --now lamproom-display.service",
+        ));
+    }
 
     if !manual_hints.is_empty() {
         println!("\nmanual / one-time steps:");

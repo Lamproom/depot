@@ -1,4 +1,4 @@
-/* Lamproom Theme switcher drawer (`lamproom-board`).
+/* Lamproom Workbench drawer (`lamproom-board`).
    Per-theme `.pcard-<slug>` colors are appended from `bar_anchor::palette`. */
 
 .panel button {
@@ -45,6 +45,42 @@ window.drawer switch:checked > slider {
   border-color: @ba_ink;
 }
 
+/* Theme tab: relocated half-moon flip chip */
+.panel button.flip-chip {
+  background: alpha(@ba_well, 0.9);
+  border: 1px solid @ba_border;
+  border-radius: 999px;
+  padding: 2px 8px;
+  color: @ba_fg;
+  font-size: 10px;
+}
+.panel button.flip-chip:hover {
+  border-color: @ba_accent;
+  color: @ba_bright;
+}
+.hmoon {
+  color: @ba_accent;
+  font-size: 11px;
+}
+.flip-text {
+  font-size: 10px;
+  font-weight: bold;
+}
+
+/* Cross-tab / cross-lamp navigation links */
+.panel button.xlink-btn {
+  background: transparent;
+  border: 1px solid alpha(@ba_border, 0.7);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 10.2px;
+  color: @ba_accent;
+}
+.panel button.xlink-btn:hover {
+  background: alpha(@ba_accent, 0.10);
+  border-color: alpha(@ba_accent, 0.55);
+}
+
 /* Option B 2x4 self-previewing palette cards */
 .panel button.pcard {
   border-width: 1.5px;
@@ -64,13 +100,8 @@ window.drawer switch:checked > slider {
   padding: 4px 6px;
 }
 
-.pc-dot {
-  border-radius: 999px;
-}
-
-.pc-pill {
-  border-radius: 999px;
-}
+.pc-dot { border-radius: 999px; }
+.pc-pill { border-radius: 999px; }
 
 .pc-key {
   font-size: 9.5px;
@@ -79,22 +110,14 @@ window.drawer switch:checked > slider {
   padding: 0 4px;
 }
 
-.pc-name {
-  font-size: 11px;
-  font-weight: bold;
-}
+.pc-name { font-size: 11px; font-weight: bold; }
+.pc-mode { font-size: 9px; }
 
-.pc-mode {
-  font-size: 9px;
-}
-
-/* Suite drawer controls (scale and backdrop scrim) */
-.seg-row {
-  margin-top: 1px;
-}
+/* Segmented controls (shared by Theme, Displays, Input) */
+.seg-row { margin-top: 1px; }
 
 .seg-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: bold;
   color: @ba_dim;
 }
@@ -110,8 +133,8 @@ window.drawer switch:checked > slider {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 5px;
-  padding: 3px 8px;
-  font-size: 11px;
+  padding: 3px 7px;
+  font-size: 10.5px;
   color: @ba_dim;
   transition: background-color 140ms, border-color 140ms, color 140ms;
 }
@@ -128,6 +151,224 @@ window.drawer switch:checked > slider {
   font-weight: bold;
 }
 
+/* Action buttons */
+.panel button.btn-primary {
+  background: @ba_accent;
+  border: 1px solid @ba_accent;
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 11px;
+  font-weight: bold;
+  color: @ba_ink;
+}
+.panel button.btn-primary:hover {
+  background: alpha(@ba_accent, 0.88);
+}
+.panel button.btn-primary:disabled {
+  opacity: 0.45;
+}
+
+.panel button.btn-ghost {
+  background: @ba_tile;
+  border: 1px solid @ba_border;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 10.8px;
+  font-weight: bold;
+  color: @ba_fg;
+}
+.panel button.btn-ghost:hover {
+  background: @ba_tile_hover;
+  border-color: alpha(@ba_accent, 0.45);
+}
+
+/* 15-second rollback banner */
+.rollback-box {
+  background: alpha(@ba_caution, 0.09);
+  border: 1px solid alpha(@ba_caution, 0.42);
+  border-radius: 9px;
+  padding: 0;
+}
+.rollback-inner {
+  padding: 8px 11px 6px 11px;
+}
+.rb-title {
+  color: @ba_caution;
+  font-size: 11.2px;
+  font-weight: bold;
+}
+.rb-meta {
+  color: @ba_dim;
+  font-size: 9.8px;
+}
+
+/* Profile pills */
+.panel button.profile-pill {
+  background: @ba_tile;
+  border: 1px solid @ba_border;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 10.3px;
+  color: @ba_dim;
+}
+.panel button.profile-pill.active {
+  background: alpha(@ba_accent, 0.14);
+  border-color: alpha(@ba_accent, 0.55);
+  color: @ba_bright;
+  font-weight: bold;
+}
+.profile-dot {
+  border-radius: 999px;
+  background: @ba_idle;
+}
+.profile-dot.active { background: @ba_accent; }
+.profile-dot.caution { background: @ba_caution; }
+
+/* Displays & Input status strips */
+.status-strip {
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 10.2px;
+  background: alpha(@ba_go, 0.08);
+  border: 1px solid alpha(@ba_go, 0.28);
+  color: @ba_fg;
+}
+.status-strip.caution {
+  background: alpha(@ba_caution, 0.09);
+  border-color: alpha(@ba_caution, 0.38);
+  color: @ba_caution;
+}
+.status-strip.stop {
+  background: alpha(@ba_stop, 0.10);
+  border-color: alpha(@ba_stop, 0.42);
+  color: @ba_stop;
+}
+
+.field-label {
+  font-size: 10px;
+  font-weight: bold;
+  color: @ba_dim;
+}
+.field-val {
+  font-size: 10.2px;
+  font-weight: bold;
+  color: @ba_bright;
+}
+.tile-sub {
+  font-size: 9.8px;
+  color: @ba_dim;
+}
+.inline-note {
+  font-size: 9.8px;
+}
+
+/* DropDown & SpinButton compact styling */
+window.drawer dropdown > button {
+  background: @ba_well;
+  border: 1px solid @ba_border;
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 10.5px;
+  color: @ba_fg;
+}
+window.drawer entry.compact-entry {
+  font-size: 11px;
+  min-height: 26px;
+  padding: 0 8px;
+}
+window.drawer spinbutton {
+  background: @ba_well;
+  border: 1px solid @ba_border;
+  border-radius: 7px;
+  font-size: 10.5px;
+  color: @ba_bright;
+}
+window.drawer spinbutton text {
+  min-width: 48px;
+}
+
+/* Compact sliders (repeat delay/rate, accel speed) */
+window.drawer scale trough {
+  background: @ba_track;
+  border-radius: 999px;
+  min-height: 5px;
+}
+window.drawer scale highlight {
+  background: @ba_accent;
+  border-radius: 999px;
+}
+window.drawer scale slider {
+  background: @ba_bright;
+  border: 2px solid @ba_accent;
+  border-radius: 999px;
+  min-width: 12px;
+  min-height: 12px;
+  margin: -4px 0;
+}
+
+/* Input device pills */
+.panel button.dev-pill {
+  background: @ba_well;
+  border: 1px solid @ba_border;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 10px;
+  color: @ba_dim;
+}
+.panel button.dev-pill.active {
+  background: alpha(@ba_accent, 0.16);
+  border-color: alpha(@ba_accent, 0.55);
+  color: @ba_bright;
+  font-weight: bold;
+}
+
+.curve-frame,
+.canvas-frame,
+.cadence-frame {
+  border-radius: 8px;
+}
+
+/* Suite tab */
+.kv-row {
+  padding: 2px 0;
+}
+.kv-key {
+  font-size: 10.6px;
+  color: @ba_dim;
+}
+.kv-val {
+  font-size: 10.6px;
+  font-weight: bold;
+  color: @ba_bright;
+}
+.kv-val.go { color: @ba_go; }
+.kv-val.caution { color: @ba_caution; }
+.kv-val.stop { color: @ba_stop; }
+.kv-val.idle { color: @ba_dim; }
+.doctor-scroll {
+  background: @ba_well;
+  border: 1px solid @ba_border;
+  border-radius: 9px;
+  padding: 6px;
+}
+.doctor-row {
+  padding: 2px 4px;
+}
+.doc-badge {
+  font-size: 9.2px;
+  font-weight: bold;
+  border-radius: 4px;
+  padding: 0 4px;
+  background: alpha(@ba_fg, 0.06);
+}
+.doc-badge.go { color: @ba_go; background: alpha(@ba_go, 0.14); }
+.doc-badge.caution { color: @ba_caution; background: alpha(@ba_caution, 0.14); }
+.doc-badge.stop { color: @ba_stop; background: alpha(@ba_stop, 0.16); }
+.doc-badge.idle { color: @ba_dim; }
+.doc-key { font-size: 10px; font-weight: bold; color: @ba_fg; }
+.doc-detail { font-size: 9.8px; color: @ba_dim; }
+
+/* Comfort / Large auto-scale rules for compact tabs */
 window.drawer.scale-comfort .pc-key { font-size: 11px; }
 window.drawer.scale-comfort .pc-name { font-size: 12.5px; }
 window.drawer.scale-comfort .pc-mode { font-size: 10.5px; }

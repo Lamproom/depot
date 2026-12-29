@@ -1,8 +1,10 @@
 //! `lamproom`: meta-CLI and bar lamp for the Lamproom suite.
 
 mod bar;
+mod display_cmd;
 mod doctor;
 mod drawer_cfg;
+mod input_cmd;
 mod session_cmd;
 mod setup;
 mod status;
@@ -38,6 +40,8 @@ fn run(args: &[String]) -> Result<i32> {
         "theme" => theme::run(rest),
         "scale" => drawer_cfg::run_scale(rest),
         "scrim" => drawer_cfg::run_scrim(rest),
+        "display" | "displays" => display_cmd::run(rest),
+        "input" => input_cmd::run(rest),
         "setup" => setup::run(rest),
         "session" => session_cmd::run(rest),
         "-V" | "--version" | "version" => {
@@ -57,8 +61,12 @@ fn print_help() {
         "lamproom {} - meta-CLI and theme lamp for the Lamproom suite\n\n\
          Usage:\n  \
            lamproom bar        Waybar/Gantry JSON stream for the theme lamp\n  \
-           lamproom toggle [--center]\n                      \
-                               Open or close the lamproom-board theme drawer\n  \
+           lamproom toggle [--tab theme|displays|input|suite] [--center]\n                      \
+                               Open or close the lamproom-board workbench drawer\n  \
+           lamproom display <list|init|apply|confirm|revert|profile|watch>\n                      \
+                               Manage monitor layouts, hotplug profiles, and 15s rollback\n  \
+           lamproom input <show|init|set|apply|conflicts>\n                      \
+                               Manage keyboard, pointer, touchpad, and focus policy\n  \
            lamproom doctor [--json] [--fast] [--app <id>]\n                      \
                                Run shared suite checks and parallel per-app doctors\n  \
            lamproom status [--json]\n                      \

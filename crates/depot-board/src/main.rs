@@ -1,11 +1,21 @@
-//! `lamproom-board`: GTK4 layer-shell theme switcher drawer for Lamproom.
+//! `lamproom-board`: GTK4 layer-shell workbench drawer for Lamproom.
 
 #[cfg(target_os = "linux")]
+mod canvas;
+#[cfg(target_os = "linux")]
+mod displays_tab;
+#[cfg(target_os = "linux")]
 mod drawer;
+#[cfg(target_os = "linux")]
+mod input_tab;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 use depot_core::prefs;
+#[cfg(target_os = "linux")]
+mod suite_tab;
+#[cfg(target_os = "linux")]
+mod theme_tab;
 
 fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
