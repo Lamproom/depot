@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 /// Units outside `session::shell_units()` that still participate in profile filtering.
-const EXTRA_PROFILE_UNITS: &[&str] = &["voxtype.service"];
+const EXTRA_PROFILE_UNITS: &[&str] = &[];
 
 #[derive(Debug, Serialize)]
 struct SetupItem {
@@ -200,7 +200,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_expected_dropins_for_gantry_points_and_voxtype() {
+    fn renders_expected_dropins_for_gantry_points_and_daypress() {
+        let managed = managed_profile_units();
+        assert!(managed.contains(&"daypress.service"));
+        assert!(!managed.contains(&"voxtype.service"));
+
         let g = render_dropin("gantry.service");
         assert!(g.contains("ConditionPathExists=!%t/lamproom/profile-skip/gantry.service"));
         assert!(g.contains("Slice=session-lamproom.slice"));
@@ -213,8 +217,8 @@ mod tests {
             "ExecStartPre=-/usr/bin/lamproom-session _wait-dep coupler.service coupler/coupler.sock"
         ));
 
-        let v = render_dropin("voxtype.service");
-        assert!(v.contains("ConditionPathExists=!%t/lamproom/profile-skip/voxtype.service"));
-        assert!(!v.contains("Slice=session-lamproom.slice"));
+        let d = render_dropin("daypress.service");
+        assert!(d.contains("ConditionPathExists=!%t/lamproom/profile-skip/daypress.service"));
+        assert!(d.contains("Slice=session-lamproom.slice"));
     }
 }

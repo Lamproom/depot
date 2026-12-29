@@ -47,7 +47,12 @@ pub const NVIDIA_ENV_KEYS: &[(&str, &str)] = &[
 
 /// Extra shell units outside `bar_anchor::catalog::APPS` that belong in
 /// `session-lamproom.slice` (or `session.slice`).
-pub const EXTRA_SHELL_UNITS: &[&str] = &["lamproom-polkit.service", "switchyard-board.service"];
+pub const EXTRA_SHELL_UNITS: &[&str] = &[
+    "lamproom-polkit.service",
+    "lamproom-portal.service",
+    "switchyard-board.service",
+    "daypress.service",
+];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]

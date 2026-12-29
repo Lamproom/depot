@@ -344,16 +344,124 @@ fn run_safe_mode(cfg: &SessionConfig, kind: CompositorKind) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+const AWWW_DAEMON_PATH: &str = "/usr/bin/awww-daemon";
+const DAYPRESS_DEFAULT_APPLY_CMD: &str =
+    "awww img {path} --transition-type fade --transition-duration 2";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WallpaperMode {
+    Builtin,
+    Awww,
+    CustomCommand,
+}
+
+fn cmd_uses_awww(cmd: &str) -> bool {
+    cmd.split_whitespace()
+        .any(|tok| tok == "awww" || tok.ends_with("/awww"))
+}
+
+fn resolve_wallpaper_mode(
+    awww_bin_exists: bool,
+    daypress_installed: bool,
+    daypress_cfg: Option<&str>,
+    env_apply_cmd: Option<&str>,
+) -> WallpaperMode {
+    if !daypress_installed {
+        return if awww_bin_exists {
+            WallpaperMode::Awww
+        } else {
+            WallpaperMode::CustomCommand
+        };
+    }
+
+    let parsed = daypress_cfg.and_then(|raw| toml::from_str::<toml::Value>(raw).ok());
+    let backend = parsed
+        .as_ref()
+        .and_then(|v| v.get("backend"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("auto");
+    let apply_cmd = parsed
+        .as_ref()
+        .and_then(|v| v.get("apply_cmd"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let env_cmd = env_apply_cmd.map(str::trim).filter(|s| !s.is_empty());
+
+    let cmd_mode = |cmd: &str| {
+        if awww_bin_exists && cmd_uses_awww(cmd) {
+            WallpaperMode::Awww
+        } else {
+            WallpaperMode::CustomCommand
+        }
+    };
+
+    match backend {
+        "builtin" => WallpaperMode::Builtin,
+        "command" => cmd_mode(env_cmd.or(apply_cmd).unwrap_or("awww")),
+        _ => {
+            if let Some(cmd) = env_cmd {
+                cmd_mode(cmd)
+            } else if let Some(cmd) = apply_cmd
+                && cmd != DAYPRESS_DEFAULT_APPLY_CMD
+            {
+                cmd_mode(cmd)
+            } else {
+                WallpaperMode::Builtin
+            }
+        }
+    }
+}
+
+fn daypress_config_path() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("DAYPRESS_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(dir).join("config.toml"));
+    }
+    if let Some(cfg_home) = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        return Some(cfg_home.join("daypress/config.toml"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join(".config/daypress/config.toml"))
+}
+
+fn resolve_wallpaper_mode_live() -> WallpaperMode {
+    let awww_exists = std::path::Path::new(AWWW_DAEMON_PATH).is_file();
+    let daypress_installed = depot_core::proc::find_in_path("daypress").is_some();
+    let daypress_cfg = daypress_config_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let env_apply_cmd = std::env::var("DAYPRESS_APPLY_CMD").ok();
+    resolve_wallpaper_mode(
+        awww_exists,
+        daypress_installed,
+        daypress_cfg.as_deref(),
+        env_apply_cmd.as_deref(),
+    )
+}
+
+fn is_profile_unit_excluded(
+    profile: &depot_core::session::ProfileConfig,
+    unit: &str,
+    wp_mode: WallpaperMode,
+) -> bool {
+    (unit == "gantry.service" && !profile.bar)
+        || (unit == "daypress.service" && (!profile.wallpaper || wp_mode != WallpaperMode::Builtin))
+        || !should_start_service(profile, unit)
+}
+
 fn write_profile_skip_markers(profile: &depot_core::session::ProfileConfig) -> Result<()> {
     teardown::clear_profile_skip_markers();
     let Some(dir) = session::profile_skip_dir() else {
         return Ok(());
     };
+    let wp_mode = resolve_wallpaper_mode_live();
     let mut skipped = Vec::new();
     for unit in setup::managed_profile_units() {
-        let excluded =
-            (unit == "gantry.service" && !profile.bar) || !should_start_service(profile, unit);
-        if excluded {
+        if is_profile_unit_excluded(profile, unit, wp_mode) {
             skipped.push(unit);
         }
     }
@@ -596,13 +704,29 @@ pub fn stage2_wait() -> Result<i32> {
         let _ = util::systemctl_user_quiet(&["start", "--no-block", "lamproom-polkit.service"]);
         wave1.push(("lamproom-polkit.service", None));
     }
-    if profile.wallpaper && depot_core::proc::find_in_path("awww-daemon").is_some() {
-        let _ = util::systemctl_user_quiet(&["start", "--no-block", "lamproom-awww.service"]);
-        let wp_sock = std::env::var("WAYLAND_DISPLAY")
-            .ok()
-            .filter(|w| !w.is_empty())
-            .map(|w| format!("{w}-awww-daemon.sock"));
-        wave1.push(("lamproom-awww.service", wp_sock));
+    let wp_mode = resolve_wallpaper_mode_live();
+    if profile.wallpaper {
+        match wp_mode {
+            WallpaperMode::Awww => {
+                let _ =
+                    util::systemctl_user_quiet(&["start", "--no-block", "lamproom-awww.service"]);
+                let wp_sock = std::env::var("WAYLAND_DISPLAY")
+                    .ok()
+                    .filter(|w| !w.is_empty())
+                    .map(|w| format!("{w}-awww-daemon.sock"));
+                wave1.push(("lamproom-awww.service", wp_sock));
+            }
+            WallpaperMode::Builtin => {
+                if should_start_service(&profile, "daypress.service")
+                    && util::unit_is_enabled("daypress.service")
+                {
+                    let _ =
+                        util::systemctl_user_quiet(&["start", "--no-block", "daypress.service"]);
+                    wave1.push(("daypress.service", Some("daypress/daemon.sock".to_owned())));
+                }
+            }
+            WallpaperMode::CustomCommand => {}
+        }
     }
 
     let wave1_spans = wait_wave_units(
@@ -614,7 +738,7 @@ pub fn stage2_wait() -> Result<i32> {
     );
     tl.spans.extend(wave1_spans);
 
-    // Wave 2.2: Dependents (points after coupler/wireplumber, daypress after awww).
+    // Wave 2.2: Dependents (points after coupler/wireplumber, daypress after daemon).
     let mut wave2: Vec<(&str, Option<String>)> = Vec::new();
     for spec in catalog::APPS {
         if spec.service_tier != ServiceTier::ShellDependent {
@@ -628,7 +752,10 @@ pub fn stage2_wait() -> Result<i32> {
             wave2.push((unit, spec.daemon_socket.map(str::to_owned)));
         }
     }
-    if profile.wallpaper && depot_core::proc::find_in_path("daypress").is_some() {
+    if profile.wallpaper
+        && depot_core::proc::find_in_path("daypress").is_some()
+        && (wp_mode != WallpaperMode::Builtin || should_start_service(&profile, "daypress.service"))
+    {
         wave2.push(("lamproom-daypress.service", None));
     }
     let wave2_spans = wait_wave_units(
@@ -740,12 +867,12 @@ fn wait_wave_units(
 }
 
 /// Runs inside `lamproom-daypress.service`: waits for `awww-daemon`'s socket
-/// when `awww-daemon` is installed, then runs `daypress apply`.
+/// when configured to use `awww`, then runs `daypress apply`.
 pub fn daypress_apply() -> Result<i32> {
     if depot_core::proc::find_in_path("daypress").is_none() {
         return Ok(0);
     }
-    if depot_core::proc::find_in_path("awww-daemon").is_some()
+    if resolve_wallpaper_mode_live() == WallpaperMode::Awww
         && let (Some(rt), Ok(wd)) = (util::xdg_runtime_dir(), std::env::var("WAYLAND_DISPLAY"))
         && !wd.is_empty()
     {
@@ -919,5 +1046,85 @@ mod tests {
 
         let cmd_bash = build_login_shell_reexec(Some("/bin/bash"), exe, &args);
         assert_eq!(cmd_bash.get_program(), "/bin/bash");
+    }
+
+    #[test]
+    fn wallpaper_mode_avoids_running_both_daemons_and_checks_awww_path() {
+        assert_eq!(
+            resolve_wallpaper_mode(false, false, None, None),
+            WallpaperMode::CustomCommand
+        );
+        assert_eq!(
+            resolve_wallpaper_mode(true, true, None, None),
+            WallpaperMode::Builtin
+        );
+        assert_eq!(
+            resolve_wallpaper_mode(true, true, Some("backend = \"builtin\"\n"), None),
+            WallpaperMode::Builtin
+        );
+        assert_eq!(
+            resolve_wallpaper_mode(true, true, Some("backend = \"command\"\n"), None),
+            WallpaperMode::Awww
+        );
+        assert_eq!(
+            resolve_wallpaper_mode(
+                true,
+                true,
+                Some("backend = \"command\"\napply_cmd = \"swaybg -i {path}\"\n"),
+                None
+            ),
+            WallpaperMode::CustomCommand
+        );
+        assert_eq!(
+            resolve_wallpaper_mode(
+                true,
+                true,
+                Some("backend = \"auto\"\n"),
+                Some("awww img {path}")
+            ),
+            WallpaperMode::Awww
+        );
+        assert_eq!(
+            resolve_wallpaper_mode(true, false, None, None),
+            WallpaperMode::Awww
+        );
+    }
+
+    #[test]
+    fn profile_exclusion_gates_daypress_service_on_wallpaper_and_mode() {
+        let profiles = depot_core::session::default_profiles();
+        let desk = &profiles["desk"];
+        let game = &profiles["game"];
+        let safe = &profiles["safe"];
+        let no_wp = depot_core::session::ProfileConfig {
+            wallpaper: false,
+            ..Default::default()
+        };
+
+        assert!(!is_profile_unit_excluded(
+            desk,
+            "daypress.service",
+            WallpaperMode::Builtin
+        ));
+        assert!(is_profile_unit_excluded(
+            game,
+            "daypress.service",
+            WallpaperMode::Builtin
+        ));
+        assert!(is_profile_unit_excluded(
+            safe,
+            "daypress.service",
+            WallpaperMode::Builtin
+        ));
+        assert!(is_profile_unit_excluded(
+            &no_wp,
+            "daypress.service",
+            WallpaperMode::Builtin
+        ));
+        assert!(is_profile_unit_excluded(
+            desk,
+            "daypress.service",
+            WallpaperMode::Awww
+        ));
     }
 }

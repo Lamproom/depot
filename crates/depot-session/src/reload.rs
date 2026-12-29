@@ -159,6 +159,25 @@ pub fn reload_cli(args: &[String]) -> Result<i32> {
         );
     }
 
+    // Check daypress.service if stale (outside bar_anchor::catalog service field).
+    if (filter_app.as_deref() == Some("daypress")
+        || (filter_app.is_none() && (all || stale_ids.contains("daypress"))))
+        && !handled_units.contains("daypress.service")
+        && util::unit_is_active("daypress.service")
+    {
+        handled_units.insert("daypress.service");
+        lamp_binary_changed = true;
+        restart_unit_or_record(
+            &mut report,
+            "daypress",
+            "daypress.service",
+            Some("daypress/daemon.sock"),
+            rt.as_deref(),
+            1,
+            dry_run,
+        );
+    }
+
     // Wave 2: Dependents (points after coupler).
     for spec in catalog::APPS {
         if spec.service_tier != ServiceTier::ShellDependent || !wants_app(spec) {
@@ -192,7 +211,9 @@ pub fn reload_cli(args: &[String]) -> Result<i32> {
         if filter_app.as_deref().is_some_and(|f| f != spec.id) {
             continue;
         }
-        if spec.service.is_some_and(|u| handled_units.contains(u)) {
+        if spec.service.is_some_and(|u| handled_units.contains(u))
+            || (spec.id == "daypress" && handled_units.contains("daypress.service"))
+        {
             continue;
         }
         if spec.id == "logbook"
