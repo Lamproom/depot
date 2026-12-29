@@ -39,8 +39,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "bar-anchor"
-version = "0.8.0"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.8.0#506e7e287c14120a561c941ae66a3c97b90834cf"
+version = "0.10.2"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.10.2#726263acc81af927c6459817f89a5b6de6d8ee22"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -122,10 +122,11 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "depot"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bar-anchor",
+ "depot-core",
  "libc",
  "serde",
  "serde_json",
@@ -133,19 +134,32 @@ dependencies = [
 
 [[package]]
 name = "depot-board"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-channel",
  "bar-anchor",
+ "depot-core",
  "gtk4",
  "serde",
  "serde_json",
 ]
 
 [[package]]
+name = "depot-core"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "bar-anchor",
+ "libc",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "depot-polkit"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -157,6 +171,18 @@ dependencies = [
  "serde",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "depot-session"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "bar-anchor",
+ "depot-core",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
