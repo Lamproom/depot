@@ -3,7 +3,7 @@
 use crate::displays_tab::DisplaysTab;
 use crate::input_tab::InputTab;
 use crate::kit;
-use crate::portals_tab::PortalsTab;
+use crate::portals_tab::{PortalsSubView, PortalsTab};
 use crate::suite_tab::SuiteTab;
 use crate::theme_tab::ThemeTab;
 use bar_anchor::Anchor;
@@ -34,15 +34,23 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub fn parse(raw: &str) -> Option<Self> {
+    pub fn parse_target(raw: &str) -> Option<(Self, Option<PortalsSubView>)> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "theme" | "themes" | "desk" => Some(Self::Theme),
-            "display" | "displays" | "monitor" | "monitors" => Some(Self::Displays),
-            "input" | "keyboard" | "mouse" => Some(Self::Input),
-            "portal" | "portals" | "xdg" => Some(Self::Portals),
-            "suite" | "doctor" | "health" => Some(Self::Suite),
+            "theme" | "themes" | "desk" => Some((Self::Theme, None)),
+            "display" | "displays" | "monitor" | "monitors" => Some((Self::Displays, None)),
+            "input" | "keyboard" | "mouse" => Some((Self::Input, None)),
+            "portal" | "portals" | "xdg" => Some((Self::Portals, Some(PortalsSubView::Portals))),
+            "defaults" | "default" | "mime" | "apps" => {
+                Some((Self::Portals, Some(PortalsSubView::Defaults)))
+            }
+            "suite" | "doctor" | "health" => Some((Self::Suite, None)),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::parse_target(raw).map(|(t, _)| t)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -84,12 +92,27 @@ impl Tab {
     }
 }
 
+fn is_same_view(
+    cur_tab: Tab,
+    cur_sub: PortalsSubView,
+    req_tab: Option<Tab>,
+    req_sub: Option<PortalsSubView>,
+) -> bool {
+    match req_tab {
+        None => true,
+        Some(t) if t != cur_tab => false,
+        Some(Tab::Portals) => req_sub.is_none_or(|s| s == cur_sub),
+        Some(_) => true,
+    }
+}
+
 pub enum Msg {
     OtherDrawerOpened,
     Control {
         cmd: String,
         anchor: Option<Anchor>,
         tab: Option<Tab>,
+        sub: Option<PortalsSubView>,
     },
     Refresh,
 }
@@ -213,7 +236,12 @@ pub struct Board {
 }
 
 impl Board {
-    pub fn new(app: &gtk::Application, shot: bool, initial_tab: Tab) -> Rc<Self> {
+    pub fn new(
+        app: &gtk::Application,
+        shot: bool,
+        initial_tab: Tab,
+        initial_sub: Option<PortalsSubView>,
+    ) -> Rc<Self> {
         let header = Header::new("LAMPROOM");
         header.lamp.set_visible(false);
         header.set_sub("Workbench");
@@ -339,6 +367,9 @@ impl Board {
         *weak_self.borrow_mut() = Some(Rc::downgrade(&board));
         board.connect();
         board.select_tab(initial_tab);
+        if let Some(sub) = initial_sub {
+            board.portals_tab.set_subview(sub);
+        }
         board.refresh();
         board
     }
@@ -487,21 +518,34 @@ impl Board {
     pub fn handle(self: &Rc<Self>, msg: Msg) {
         match msg {
             Msg::OtherDrawerOpened => self.hide(Close::OtherDrawer),
-            Msg::Control { cmd, anchor, tab } => match cmd.as_str() {
+            Msg::Control {
+                cmd,
+                anchor,
+                tab,
+                sub,
+            } => match cmd.as_str() {
                 "toggle" => {
-                    let same_view = tab.is_none_or(|t| t == self.active_tab.get());
+                    let same_view = is_same_view(
+                        self.active_tab.get(),
+                        self.portals_tab.active_subview(),
+                        tab,
+                        sub,
+                    );
                     if let Some(t) = tab {
                         self.select_tab(t);
                     }
+                    if let Some(s) = sub {
+                        self.portals_tab.set_subview(s);
+                    }
                     match self.drawer.toggle(same_view) {
                         ToggleAction::Hide => self.hide(Close::Asked),
-                        ToggleAction::Open | ToggleAction::Switch => self.open(anchor, tab),
+                        ToggleAction::Open | ToggleAction::Switch => self.open(anchor, tab, sub),
                         ToggleAction::Ignore => {}
                     }
                 }
-                "show" => self.open(anchor, tab),
+                "show" => self.open(anchor, tab, sub),
                 "hide" => self.hide(Close::Asked),
-                _ => self.open(anchor, tab),
+                _ => self.open(anchor, tab, sub),
             },
             Msg::Refresh => {
                 if self.drawer.is_open() {
@@ -511,9 +555,17 @@ impl Board {
         }
     }
 
-    fn open(self: &Rc<Self>, anchor: Option<Anchor>, tab: Option<Tab>) {
+    fn open(
+        self: &Rc<Self>,
+        anchor: Option<Anchor>,
+        tab: Option<Tab>,
+        sub: Option<PortalsSubView>,
+    ) {
         if let Some(t) = tab {
             self.select_tab(t);
+        }
+        if let Some(s) = sub {
+            self.portals_tab.set_subview(s);
         }
         let b = self.clone();
         self.drawer.open(anchor, move |_| {
@@ -627,8 +679,50 @@ mod tests {
         assert_eq!(Tab::parse("keyboard"), Some(Tab::Input));
         assert_eq!(Tab::parse("portals"), Some(Tab::Portals));
         assert_eq!(Tab::parse("portal"), Some(Tab::Portals));
+        assert_eq!(
+            Tab::parse_target("defaults"),
+            Some((Tab::Portals, Some(PortalsSubView::Defaults)))
+        );
+        assert_eq!(
+            Tab::parse_target("mime"),
+            Some((Tab::Portals, Some(PortalsSubView::Defaults)))
+        );
         assert_eq!(Tab::parse("suite"), Some(Tab::Suite));
         assert_eq!(Tab::parse("health"), Some(Tab::Suite));
         assert_eq!(Tab::parse("bad"), None);
+    }
+
+    #[test]
+    fn toggle_same_view_distinguishes_portals_subviews() {
+        assert!(!is_same_view(
+            Tab::Portals,
+            PortalsSubView::Portals,
+            Some(Tab::Portals),
+            Some(PortalsSubView::Defaults),
+        ));
+        assert!(is_same_view(
+            Tab::Portals,
+            PortalsSubView::Defaults,
+            Some(Tab::Portals),
+            Some(PortalsSubView::Defaults),
+        ));
+        assert!(is_same_view(
+            Tab::Portals,
+            PortalsSubView::Defaults,
+            Some(Tab::Portals),
+            None,
+        ));
+        assert!(is_same_view(
+            Tab::Portals,
+            PortalsSubView::Defaults,
+            None,
+            None,
+        ));
+        assert!(!is_same_view(
+            Tab::Theme,
+            PortalsSubView::Portals,
+            Some(Tab::Portals),
+            Some(PortalsSubView::Defaults),
+        ));
     }
 }

@@ -2,6 +2,7 @@
 //! portal sync controls, active `Inhibit` holds, `GlobalShortcuts` grants, and
 //! `PermissionStore` entries with press-again destructive controls.
 
+use crate::defaults_view::DefaultsView;
 use crate::kit::{self, Emphasis, Mark, Tone};
 use bar_anchor::config::Config;
 use bar_anchor::palette;
@@ -47,9 +48,31 @@ pub struct PortalTabFixture {
     pub config: PortalConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalsSubView {
+    Portals,
+    Defaults,
+}
+
+impl PortalsSubView {
+    fn as_str(self) -> &'static str {
+        match self {
+            PortalsSubView::Portals => "portals",
+            PortalsSubView::Defaults => "defaults",
+        }
+    }
+}
+
 pub struct PortalsTab {
     pub root: gtk::Box,
     body: gtk::Box,
+    sub_stack: gtk::Stack,
+    sub_portals_btn: gtk::Button,
+    sub_defaults_btn: gtk::Button,
+    sub_portals_dot: gtk::Label,
+    sub_defaults_dot: gtk::Label,
+    active_sub: Cell<PortalsSubView>,
+    defaults_view: Rc<DefaultsView>,
     window: RefCell<Option<gtk::Window>>,
     shot: bool,
     fixture: Option<PortalTabFixture>,
@@ -77,42 +100,136 @@ impl PortalsTab {
             None
         };
 
+        let on_change_rc: Rc<dyn Fn()> = Rc::new(on_change);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 9);
         body.set_margin_end(2);
-        let (overlay, _scroll) = kit::scroll_body(&body, 660);
+        let (overlay, _scroll) = kit::scroll_body(&body, 616);
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.append(&overlay);
+        let sub_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        sub_bar.add_css_class("subview-bar");
+        sub_bar.set_halign(gtk::Align::Start);
+
+        let make_sub_btn = |label: &str| {
+            let btn = gtk::Button::new();
+            btn.add_css_class("subview-btn");
+            btn.set_focus_on_click(false);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+            let lbl = gtk::Label::new(Some(label));
+            lbl.add_css_class("subview-lbl");
+            let dot = gtk::Label::new(Some("!"));
+            dot.add_css_class("subview-alert");
+            dot.set_visible(false);
+            row.append(&lbl);
+            row.append(&dot);
+            btn.set_child(Some(&row));
+            (btn, dot)
+        };
+        let (sub_portals_btn, sub_portals_dot) = make_sub_btn("Portals");
+        let (sub_defaults_btn, sub_defaults_dot) = make_sub_btn("Default Apps");
+        sub_bar.append(&sub_portals_btn);
+        sub_bar.append(&sub_defaults_btn);
+
+        let sub_stack = gtk::Stack::new();
+        sub_stack.set_transition_type(gtk::StackTransitionType::None);
+        sub_stack.set_vhomogeneous(false);
+        sub_stack.set_hhomogeneous(false);
+        sub_stack.add_named(&overlay, Some(PortalsSubView::Portals.as_str()));
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        root.append(&sub_bar);
+        root.append(&sub_stack);
 
         let initial_perms = fixture
             .as_ref()
             .map(|f| f.permissions.clone())
             .unwrap_or_default();
 
+        let weak_self: Rc<RefCell<Option<std::rc::Weak<PortalsTab>>>> = Rc::new(RefCell::new(None));
+        let ws_def = weak_self.clone();
+        let on_change_def = on_change_rc.clone();
+        let defaults_view = DefaultsView::new(shot, move || {
+            if let Some(t) = ws_def.borrow().as_ref().and_then(|w| w.upgrade()) {
+                t.sync_subview_ui();
+            }
+            on_change_def();
+        });
+        sub_stack.add_named(&defaults_view.root, Some(PortalsSubView::Defaults.as_str()));
+
         let this = Rc::new(Self {
             root,
             body,
+            sub_stack,
+            sub_portals_btn: sub_portals_btn.clone(),
+            sub_defaults_btn: sub_defaults_btn.clone(),
+            sub_portals_dot,
+            sub_defaults_dot,
+            active_sub: Cell::new(PortalsSubView::Portals),
+            defaults_view,
             window: RefCell::new(None),
             shot,
             fixture,
             permissions: RefCell::new(initial_perms),
             perm_loading: Rc::new(Cell::new(false)),
             status_note: RefCell::new(None),
-            on_change: Rc::new(on_change),
+            on_change: on_change_rc,
             on_open_theme: Rc::new(on_open_theme),
             on_open_suite: Rc::new(on_open_suite),
             has_alert: Cell::new(false),
         });
+        *weak_self.borrow_mut() = Some(Rc::downgrade(&this));
+
+        let w1 = Rc::downgrade(&this);
+        sub_portals_btn.connect_clicked(move |_| {
+            if let Some(t) = w1.upgrade() {
+                t.set_subview(PortalsSubView::Portals);
+            }
+        });
+        let w2 = Rc::downgrade(&this);
+        sub_defaults_btn.connect_clicked(move |_| {
+            if let Some(t) = w2.upgrade() {
+                t.set_subview(PortalsSubView::Defaults);
+            }
+        });
+
         this.rebuild();
+        this.sync_subview_ui();
         this
     }
 
     pub fn bind_window(&self, win: &gtk::Window) {
         *self.window.borrow_mut() = Some(win.clone());
+        self.defaults_view.bind_window(win);
+    }
+
+    pub fn active_subview(&self) -> PortalsSubView {
+        self.active_sub.get()
+    }
+
+    pub fn set_subview(self: &Rc<Self>, sub: PortalsSubView) {
+        self.active_sub.set(sub);
+        self.sub_stack.set_visible_child_name(sub.as_str());
+        if sub == PortalsSubView::Defaults {
+            self.defaults_view.refresh();
+        }
+        self.sync_subview_ui();
+    }
+
+    fn sync_subview_ui(&self) {
+        let cur = self.active_sub.get();
+        if cur == PortalsSubView::Portals {
+            self.sub_portals_btn.add_css_class("active");
+            self.sub_defaults_btn.remove_css_class("active");
+        } else {
+            self.sub_portals_btn.remove_css_class("active");
+            self.sub_defaults_btn.add_css_class("active");
+        }
+        self.sub_portals_dot.set_visible(self.has_alert.get());
+        self.sub_defaults_dot
+            .set_visible(self.defaults_view.has_alert());
     }
 
     pub fn has_alert(&self) -> bool {
-        self.has_alert.get()
+        self.has_alert.get() || self.defaults_view.has_alert()
     }
 
     pub fn refresh(self: &Rc<Self>) {
@@ -120,6 +237,8 @@ impl PortalsTab {
             self.fetch_permissions_async();
         }
         self.rebuild();
+        self.defaults_view.refresh();
+        self.sync_subview_ui();
     }
 
     fn spawn_ctl_and_refresh(
@@ -247,6 +366,7 @@ impl PortalsTab {
         }
 
         self.has_alert.set(!alert_msgs.is_empty());
+        self.sub_portals_dot.set_visible(!alert_msgs.is_empty());
 
         if !alert_msgs.is_empty() {
             let top_tone = if alert_msgs.iter().any(|(t, _, _)| *t == Tone::Stop) {

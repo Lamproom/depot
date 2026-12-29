@@ -97,9 +97,9 @@ fn build_all_apps(
 ) -> Vec<AppChoiceItem> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for de in desktop::list_apps_for_mime(None) {
+    let mut push_entry = |de: desktop::DesktopEntry| {
         if !seen.insert(de.id.clone()) {
-            continue;
+            return;
         }
         let matches_mime =
             !content_type.is_empty() && de.mime_types.iter().any(|m| m == content_type);
@@ -113,7 +113,17 @@ fn build_all_apps(
             comment: clean(&de.comment, 120),
             icon: clean(&de.icon, 120),
         });
+    };
+    if !content_type.is_empty() {
+        // Include NoDisplay=true MIME handlers matching content_type first.
+        for de in desktop::list_apps_for_mime(Some(content_type)) {
+            push_entry(de);
+        }
     }
+    for de in desktop::list_apps_for_mime(None) {
+        push_entry(de);
+    }
+    out.sort_by_key(|a| (!a.from_portal_choices, a.name.to_lowercase()));
     out
 }
 
@@ -137,14 +147,24 @@ impl AppChooserBackend {
         let filename = opt_str(&options, "filename").unwrap_or_default();
         let uri = opt_str(&options, "uri").unwrap_or_default();
         let activation_token = opt_str(&options, "activation_token").unwrap_or_default();
-        let default_id = if content_type.is_empty() {
-            None
-        } else {
-            desktop::read_mime_default(&content_type)
+        // Run catalog/default filesystem I/O off the async zbus executor.
+        let (init_tx, init_rx) = async_channel::bounded(1);
+        let ct_init = content_type.clone();
+        let lc_init = last_choice.clone();
+        let ch_init = choices.clone();
+        std::thread::spawn(move || {
+            let default_id = if ct_init.is_empty() {
+                None
+            } else {
+                desktop::read_mime_default(&ct_init)
+            };
+            let items = hydrate_choices(&ch_init, &lc_init, default_id.as_deref());
+            let all_apps = build_all_apps(&ct_init, &lc_init, default_id.as_deref());
+            let _ = init_tx.send_blocking((default_id, items, all_apps));
+        });
+        let Ok((default_id, items, all_apps)) = init_rx.recv().await else {
+            return (FAILED, Vardict::new());
         };
-
-        let items = hydrate_choices(&choices, &last_choice, default_id.as_deref());
-        let all_apps = build_all_apps(&content_type, &last_choice, default_id.as_deref());
         let spec = PortalDialogRequest::AppChooser(AppChooserSpec {
             app_id: clean(&app_id, 120),
             content_type: clean(&content_type, 120),
@@ -224,11 +244,18 @@ impl AppChooserBackend {
                 activation_token: out_tok,
             }))) if !choice.trim().is_empty() => {
                 let norm = desktop::normalize_desktop_id(&choice);
-                if set_default
-                    && !content_type.is_empty()
-                    && let Err(e) = desktop::set_mime_default(&norm, &content_type)
-                {
-                    eprintln!("lamproom-portal: failed to set default for {content_type}: {e:#}");
+                if set_default && !content_type.is_empty() {
+                    let (save_tx, save_rx) = async_channel::bounded(1);
+                    let norm_c = norm.clone();
+                    let ct_c = content_type.clone();
+                    std::thread::spawn(move || {
+                        let _ = save_tx.send_blocking(desktop::set_mime_default(&norm_c, &ct_c));
+                    });
+                    if let Ok(Err(e)) = save_rx.recv().await {
+                        eprintln!(
+                            "lamproom-portal: failed to set default for {content_type}: {e:#}"
+                        );
+                    }
                 }
                 let mut results = Vardict::new();
                 results.insert("choice".into(), owned(Variant::from(norm)));

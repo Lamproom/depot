@@ -1,4 +1,4 @@
-//! `lamproom doctor [--json] [--fast] [--app <id>]`
+//! `lamproom doctor [--json] [--fast] [--mime] [--app <id>]`
 
 use crate::proc;
 use anyhow::{Result, bail};
@@ -50,6 +50,7 @@ pub struct DoctorReport {
 pub fn run(args: &[String]) -> Result<i32> {
     let mut as_json = false;
     let mut fast = false;
+    let mut mime_only = false;
     let mut filter_app: Option<String> = None;
 
     let mut i = 0;
@@ -57,6 +58,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         match args[i].as_str() {
             "--json" => as_json = true,
             "--fast" => fast = true,
+            "--mime" => mime_only = true,
             "--app" => {
                 i += 1;
                 let Some(id) = args.get(i) else {
@@ -68,12 +70,19 @@ pub fn run(args: &[String]) -> Result<i32> {
                 filter_app = Some(id.clone());
             }
             "-h" | "--help" => {
-                println!("usage: lamproom doctor [--json] [--fast] [--app <id>]");
+                println!("usage: lamproom doctor [--json] [--fast] [--mime] [--app <id>]");
                 return Ok(0);
             }
             other => bail!("unknown flag '{other}' for lamproom doctor"),
         }
         i += 1;
+    }
+
+    if mime_only {
+        if fast || filter_app.is_some() {
+            bail!("--mime cannot be combined with --app or --fast");
+        }
+        return crate::defaults_cmd::run_doctor_mime(as_json);
     }
 
     let t0 = Instant::now();
@@ -353,7 +362,9 @@ fn run_shared_checks() -> Vec<Check> {
         #[cfg(target_os = "linux")]
         let hw_h = scope.spawn(check_hardware);
 
-        let mut out = Vec::with_capacity(14);
+        let defaults_h = scope.spawn(check_default_apps);
+
+        let mut out = Vec::with_capacity(15);
         out.push(comp_h.join().expect("compositor check panicked"));
         out.extend(proc_h.join().expect("proc check panicked"));
         if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
@@ -375,8 +386,70 @@ fn run_shared_checks() -> Vec<Check> {
         out.extend(session_h.join().expect("session check panicked"));
         #[cfg(target_os = "linux")]
         out.push(hw_h.join().expect("hardware check panicked"));
+        out.push(defaults_h.join().expect("default apps check panicked"));
         out
     })
+}
+
+fn check_default_apps() -> Check {
+    use depot_core::defaults::{self, DefaultsConfig, DefaultsEnv, DesktopCatalog, IssueSeverity};
+    let env = DefaultsEnv::from_process();
+    let catalog = DesktopCatalog::load(&env);
+    let (cfg, cfg_err) = match DefaultsConfig::load(&env) {
+        Ok(c) => (c, None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
+    let audit =
+        defaults::audit_defaults_with_cfg_error(&env, &catalog, cfg.as_ref(), cfg_err.as_deref());
+    if audit.ok() {
+        return Check {
+            name: "default apps".into(),
+            level: Level::Ok,
+            detail: format!("{} categories clean", audit.categories.len()),
+        };
+    }
+    let level = if audit
+        .issues
+        .iter()
+        .any(|i| i.severity == IssueSeverity::Fail)
+    {
+        Level::Fail
+    } else {
+        Level::Warn
+    };
+    let mut parts = Vec::new();
+    if cfg_err.is_some() {
+        parts.push("invalid defaults.toml".to_owned());
+    }
+    if audit.dead_count > 0 {
+        parts.push(format!("{} dead", audit.dead_count));
+    }
+    if audit.shadow_count > 0 {
+        parts.push(format!("{} shadowed", audit.shadow_count));
+    }
+    if audit.drift_count > 0 {
+        parts.push(format!("{} drift", audit.drift_count));
+    }
+    if audit.conflict_count > 0 {
+        parts.push(format!("{} conflict", audit.conflict_count));
+    }
+    let summary = if parts.is_empty() {
+        format!("{} issue(s)", audit.issues.len())
+    } else {
+        parts.join(", ")
+    };
+    let hint = if audit.dead_count > 0 {
+        "run `lamproom defaults prune`"
+    } else if audit.drift_count > 0 {
+        "run `lamproom defaults apply`"
+    } else {
+        "run `lamproom defaults doctor`"
+    };
+    Check {
+        name: "default apps".into(),
+        level,
+        detail: format!("{summary} ({hint})"),
+    }
 }
 
 /// Checks session slice placement, systemd/GPU env parity, and the last boot timeline.

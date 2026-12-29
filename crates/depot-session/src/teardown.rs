@@ -369,6 +369,35 @@ pub fn collect_preflight(action: StopAction) -> PreflightReport {
         });
     }
 
+    // Coupler flushing removable drives blocks logout, reboot, poweroff, AND suspend
+    // so dirty pages finish syncing before hardware power loss or unmount.
+    match util::coupler_flushing_drives() {
+        util::CouplerFlushCheck::NotInstalled => {}
+        util::CouplerFlushCheck::Ok { count, labels } if count > 0 => {
+            let detail = if !labels.is_empty() {
+                format!(
+                    "{count} removable drive(s) still flushing writes ({})",
+                    labels.join(", ")
+                )
+            } else {
+                format!("{count} removable drive(s) still flushing writes")
+            };
+            blockers.push(GuardBlocker {
+                source: "coupler".into(),
+                message: detail,
+                resolvable_with_flush: false,
+            });
+        }
+        util::CouplerFlushCheck::Ok { .. } => {}
+        util::CouplerFlushCheck::Indeterminate(reason) => {
+            warnings.push(GuardBlocker {
+                source: "coupler".into(),
+                message: format!("could not verify removable drive flush state ({reason})"),
+                resolvable_with_flush: false,
+            });
+        }
+    }
+
     // Signal Box active grants.
     if let Some(n) = count_broker_active_grants()
         && n > 0
@@ -547,5 +576,51 @@ mod tests {
         assert!(!update_run_json_live(failed, &dir));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_coupler_flushing_drives_safely() {
+        let none = r#"{"flushing_drives":0,"drives":[]}"#;
+        assert_eq!(util::parse_coupler_flushing_drives(none), Ok((0, vec![])));
+
+        let one = r#"{"flushing_drives":1,"drives":[{"state":"flushing","label":"SD\nCARD"},{"state":"mounted","label":"USB"}]}"#;
+        assert_eq!(
+            util::parse_coupler_flushing_drives(one),
+            Ok((1, vec!["SD CARD".to_owned()]))
+        );
+
+        let two_no_labels = r#"{"flushing_drives":2,"drives":[]}"#;
+        assert_eq!(
+            util::parse_coupler_flushing_drives(two_no_labels),
+            Ok((2, vec![]))
+        );
+
+        assert!(util::parse_coupler_flushing_drives("not json").is_err());
+        assert!(util::parse_coupler_flushing_drives(r#"{"drives":[]}"#).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn split_cmd_keeps_stderr_out_of_json_and_reports_timeout() {
+        let (code, stdout, stderr) = util::run_cmd_timeout_split(
+            "sh",
+            &[
+                "-c",
+                r#"printf 'warning on stderr\n' >&2; printf '{"flushing_drives":1,"drives":[{"state":"flushing","label":"SD CARD"}]}'"#,
+            ],
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert!(stderr.contains("warning on stderr"));
+        assert_eq!(
+            util::parse_coupler_flushing_drives(&stdout),
+            Ok((1, vec!["SD CARD".to_owned()]))
+        );
+
+        let timeout_err =
+            util::run_cmd_timeout_split("sh", &["-c", "sleep 2"], Duration::from_millis(80))
+                .unwrap_err();
+        assert!(timeout_err.contains("timed out"));
     }
 }

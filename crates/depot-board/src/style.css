@@ -710,3 +710,83 @@ window.portal-dialog {
   border: 1px solid alpha(@ba_border, 0.80);
 }
 
+/* Portals tab sub-view switch and Default Apps controls */
+.subview-bar {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.78);
+  border-radius: 8px;
+  padding: 2px;
+}
+.panel button.subview-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0.24em 0.72em 0.18em 0.72em;
+  color: @ba_dim;
+}
+.panel button.subview-btn:hover {
+  background: alpha(@ba_fg, 0.06);
+  color: @ba_fg;
+}
+.panel button.subview-btn.active {
+  background: mix(@ba_well, @ba_accent, 0.08);
+  border-color: alpha(@ba_accent, 0.65);
+  color: @ba_bright;
+}
+.subview-lbl {
+  font-size: 0.86em;
+  font-weight: bold;
+}
+.subview-alert {
+  font-size: 0.82em;
+  font-weight: bold;
+  color: @ba_caution;
+  padding: 0.08em 0.36em 0.04em 0.36em;
+  border-radius: 999px;
+  border: 1px solid alpha(@ba_caution, 0.78);
+  background: transparent;
+}
+button.flat-chip.def-chip {
+  font-size: 0.84em;
+  font-weight: bold;
+  padding: 0.24em 0.55em 0.16em 0.55em;
+}
+button.flat-chip:disabled {
+  opacity: 0.68;
+  border-color: alpha(@ba_fg, 0.35);
+}
+.k-card.k-tint button.flat-chip.def-chip,
+.k-row.k-caution button.flat-chip.def-chip,
+.k-row.k-stop button.flat-chip.def-chip {
+  background: transparent;
+}
+.k-card.k-tint button.flat-chip.def-chip.k-active,
+.k-row.k-caution button.flat-chip.def-chip.k-active,
+.k-row.k-stop button.flat-chip.def-chip.k-active {
+  background: mix(@ba_well, @ba_accent, 0.08);
+  border-color: @ba_accent;
+  color: @ba_bright;
+}
+button.flat-chip.k-active:disabled {
+  opacity: 0.90;
+  border-color: @ba_accent;
+  color: @ba_bright;
+}
+.def-note {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.78);
+  border-radius: 7px;
+  padding: 5px 9px;
+}
+.def-note-err {
+  border-color: alpha(@ba_stop, 0.78);
+}
+window.drawer dropdown.def-dd > button {
+  font-size: 1em;
+  padding: 0.22em 0.60em 0.18em 0.60em;
+}
+.def-dd-label {
+  font-size: 0.88em;
+  color: @ba_bright;
+}
+

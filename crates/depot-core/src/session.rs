@@ -645,20 +645,46 @@ pub fn prune_crashes(now_s: u64, records: Vec<CrashRecord>) -> Vec<CrashRecord> 
         .collect()
 }
 
-/// Writes bytes atomically via a temp file in the parent directory + rename.
+/// Resolves up to 16 symlink hops so atomic writes preserve symlinks (including
+/// dangling symlinks pointing at a not-yet-created dotfile target).
+pub fn resolve_symlink_target(path: &Path) -> anyhow::Result<PathBuf> {
+    let mut cur = path.to_path_buf();
+    for _ in 0..16 {
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(cur),
+            Err(e) => return Err(e.into()),
+        };
+        if !meta.file_type().is_symlink() {
+            return Ok(cur);
+        }
+        let link = std::fs::read_link(&cur)?;
+        cur = if link.is_absolute() {
+            link
+        } else {
+            cur.parent().map(|p| p.join(&link)).unwrap_or(link)
+        };
+    }
+    anyhow::bail!("symlink loop resolving {}", path.display())
+}
+
+/// Writes bytes atomically via a temp file in the target's parent directory +
+/// rename, resolving symlinks first so symlinked dotfiles stay symlinks.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let parent = path
+    let target = resolve_symlink_target(path)?;
+    let parent = target
         .parent()
-        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", target.display()))?;
     std::fs::create_dir_all(parent)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
     let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+    if target.exists() {
+        let _ = std::fs::remove_file(&target);
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = std::fs::rename(&tmp, &target) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -1085,6 +1111,43 @@ mod tests {
         assert_eq!(cfg.compositor, "niri");
         assert!(err.is_some());
         assert!(err.unwrap().contains("session.toml"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_existing_and_dangling_symlinks() {
+        let d = scratch("sym-atomic");
+        let real_target = d.join("dotfiles/mimeapps.list");
+        std::fs::create_dir_all(real_target.parent().unwrap()).unwrap();
+        std::fs::write(&real_target, "old\n").unwrap();
+        let link = d.join("config/mimeapps.list");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real_target, &link).unwrap();
+
+        write_atomic(&link, b"new\n").unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real_target).unwrap(), "new\n");
+
+        // Dangling relative symlink.
+        let dangling = d.join("config/xdg-terminals.list");
+        std::os::unix::fs::symlink("../dotfiles/xdg-terminals.list", &dangling).unwrap();
+        write_atomic(&dangling, b"kitty.desktop\n").unwrap();
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("dotfiles/xdg-terminals.list")).unwrap(),
+            "kitty.desktop\n"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

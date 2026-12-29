@@ -583,11 +583,8 @@ pub mod desktop {
     //! Lightweight `.desktop` entry and `mimeapps.list` helpers for `AppChooser`.
 
     use super::{xdg_config_home, xdg_data_home};
-    use crate::session;
     use anyhow::Result;
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::path::PathBuf;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct DesktopEntry {
@@ -689,60 +686,52 @@ pub mod desktop {
         }
     }
 
-    pub fn load_all_apps(dirs: &[PathBuf]) -> BTreeMap<String, DesktopEntry> {
-        let mut out = BTreeMap::new();
-        for dir in dirs {
-            let Ok(rd) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
-                    continue;
-                }
-                let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                if out.contains_key(id) {
-                    continue;
-                }
-                if let Ok(raw) = std::fs::read_to_string(&path)
-                    && let Some(de) = parse_desktop_file(id, &raw)
-                    && !de.hidden
-                {
-                    out.insert(id.to_owned(), de);
-                }
-            }
+    fn from_defaults_entry(de: &crate::defaults::DesktopEntry) -> DesktopEntry {
+        DesktopEntry {
+            id: de.id.clone(),
+            name: de.name.clone(),
+            generic_name: de.generic_name.clone(),
+            comment: de.comment.clone(),
+            icon: de.icon.clone(),
+            exec: de.exec.clone(),
+            mime_types: de.mime_types.clone(),
+            no_display: de.no_display,
+            hidden: de.hidden,
+            terminal: de.terminal,
         }
-        out
+    }
+
+    pub fn lookup_app_in(env: &crate::defaults::DefaultsEnv, id: &str) -> Option<DesktopEntry> {
+        let catalog = crate::defaults::DesktopCatalog::load(env);
+        catalog
+            .is_installed(id, &env.desktops)
+            .then(|| catalog.get(id))
+            .flatten()
+            .map(from_defaults_entry)
     }
 
     pub fn lookup_app(id: &str) -> Option<DesktopEntry> {
-        let norm = normalize_desktop_id(id);
-        let file = format!("{norm}.desktop");
-        for dir in app_dirs() {
-            let path = dir.join(&file);
-            if let Ok(raw) = std::fs::read_to_string(&path)
-                && let Some(de) = parse_desktop_file(&norm, &raw)
-            {
-                return Some(de);
-            }
-        }
-        None
+        let env = crate::defaults::DefaultsEnv::from_process();
+        lookup_app_in(&env, id)
+    }
+
+    pub fn list_apps_for_mime_in(
+        env: &crate::defaults::DefaultsEnv,
+        mime: Option<&str>,
+    ) -> Vec<DesktopEntry> {
+        let catalog = crate::defaults::DesktopCatalog::load(env);
+        let entries = match mime {
+            // Include NoDisplay=true handlers when explicitly matching a MIME type
+            // (for example okularApplication_pdf.desktop).
+            Some(m) if !m.is_empty() => catalog.candidates_for_mime(m, &env.desktops),
+            _ => catalog.all_visible_apps(&env.desktops),
+        };
+        entries.into_iter().map(from_defaults_entry).collect()
     }
 
     pub fn list_apps_for_mime(mime: Option<&str>) -> Vec<DesktopEntry> {
-        let all = load_all_apps(&app_dirs());
-        let mut out: Vec<DesktopEntry> = all
-            .into_values()
-            .filter(|de| !de.no_display)
-            .filter(|de| match mime {
-                Some(m) if !m.is_empty() => de.mime_types.iter().any(|t| t == m),
-                _ => true,
-            })
-            .collect();
-        out.sort_by_key(|a| a.name.to_lowercase());
-        out
+        let env = crate::defaults::DefaultsEnv::from_process();
+        list_apps_for_mime_in(&env, mime)
     }
 
     pub fn mimeapps_path() -> Option<PathBuf> {
@@ -750,9 +739,11 @@ pub mod desktop {
     }
 
     pub fn read_mime_default(mime: &str) -> Option<String> {
-        let path = mimeapps_path()?;
-        let raw = std::fs::read_to_string(path).ok()?;
-        read_mime_default_from_str(&raw, mime)
+        let env = crate::defaults::DefaultsEnv::from_process();
+        let catalog = crate::defaults::DesktopCatalog::load(&env);
+        crate::defaults::resolve_mime(&env, &catalog, mime)
+            .effective
+            .map(|id| normalize_desktop_id(&id))
     }
 
     pub fn read_mime_default_from_str(raw: &str, mime: &str) -> Option<String> {
@@ -782,28 +773,8 @@ pub mod desktop {
     }
 
     pub fn set_mime_default(desktop_id: &str, mime: &str) -> Result<()> {
-        let norm = normalize_desktop_id(desktop_id);
-        let file = format!("{norm}.desktop");
-        if crate::proc::find_in_path("xdg-mime").is_some() {
-            let status = Command::new("xdg-mime")
-                .args(["default", &file, mime])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?;
-            if status.success() {
-                return Ok(());
-            }
-        }
-        let path = mimeapps_path()
-            .ok_or_else(|| anyhow::anyhow!("cannot determine mimeapps.list path"))?;
-        update_mimeapps_file(&path, mime, &file)
-    }
-
-    pub fn update_mimeapps_file(path: &Path, mime: &str, desktop_file: &str) -> Result<()> {
-        let raw = std::fs::read_to_string(path).unwrap_or_default();
-        let next = update_mimeapps_str(&raw, mime, desktop_file);
-        session::write_atomic(path, next.as_bytes())
+        let env = crate::defaults::DefaultsEnv::from_process();
+        crate::defaults::write_mime_default_direct(&env, mime, desktop_id)
     }
 
     pub fn update_mimeapps_str(raw: &str, mime: &str, desktop_file: &str) -> String {
@@ -1232,6 +1203,55 @@ MimeType=text/html;x-scheme-handler/https;
             desktop::read_mime_default_from_str(&replaced, "application/pdf").as_deref(),
             Some("firefox")
         );
+    }
+
+    #[test]
+    fn portal_catalog_respects_hidden_masking_extra_data_dirs_and_nodisplay_mime() {
+        let dir = std::env::temp_dir().join(format!("depot-portal-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user_data = dir.join("user");
+        let flatpak_data = dir.join("flatpak");
+        let user_apps = user_data.join("applications");
+        let flatpak_apps = flatpak_data.join("applications");
+        std::fs::create_dir_all(&user_apps).unwrap();
+        std::fs::create_dir_all(&flatpak_apps).unwrap();
+        std::fs::write(
+            flatpak_apps.join("thunar.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Thunar\nExec=thunar\n",
+        )
+        .unwrap();
+        std::fs::write(
+            flatpak_apps.join("org.example.App.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Flatpak App\nExec=app\n",
+        )
+        .unwrap();
+        std::fs::write(
+            flatpak_apps.join("okularApplication_pdf.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Okular PDF\nExec=okular %U\nNoDisplay=true\nMimeType=application/pdf;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user_apps.join("thunar.desktop"),
+            "[Desktop Entry]\nHidden=true\n",
+        )
+        .unwrap();
+
+        let env = crate::defaults::DefaultsEnv {
+            config_home: dir.join("cfg"),
+            state_home: dir.join("state"),
+            data_dirs: vec![user_data, flatpak_data],
+            config_dirs: vec![],
+            desktops: vec!["niri".to_owned()],
+            defaults_config_override: None,
+        };
+        assert!(desktop::lookup_app_in(&env, "thunar").is_none());
+        assert!(desktop::lookup_app_in(&env, "org.example.App").is_some());
+        let all = desktop::list_apps_for_mime_in(&env, None);
+        assert!(all.iter().any(|e| e.id == "org.example.App"));
+        assert!(!all.iter().any(|e| e.id == "thunar"));
+        let pdf = desktop::list_apps_for_mime_in(&env, Some("application/pdf"));
+        assert!(pdf.iter().any(|e| e.id == "okularApplication_pdf"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

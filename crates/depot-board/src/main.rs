@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 mod canvas;
 #[cfg(target_os = "linux")]
+mod defaults_view;
+#[cfg(target_os = "linux")]
 mod displays_tab;
 #[cfg(target_os = "linux")]
 mod drawer;

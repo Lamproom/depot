@@ -41,11 +41,12 @@ pub fn wait_for_socket(path: &Path, timeout: Duration) -> bool {
     }
 }
 
-pub fn run_cmd_timeout(
+/// Runs a command with a timeout and returns `(exit_code, stdout, stderr)`.
+pub fn run_cmd_timeout_split(
     prog: &str,
     args: &[&str],
     timeout: Duration,
-) -> Result<(i32, String), String> {
+) -> Result<(i32, String, String), String> {
     let mut child = Command::new(prog)
         .args(args)
         .stdin(Stdio::null())
@@ -92,14 +93,7 @@ pub fn run_cmd_timeout(
                         Err(_) => break,
                     }
                 }
-                let combined = if stderr.trim().is_empty() {
-                    stdout
-                } else if stdout.trim().is_empty() {
-                    stderr
-                } else {
-                    format!("{stdout}\n{stderr}")
-                };
-                return Ok((status.code().unwrap_or(1), combined));
+                return Ok((status.code().unwrap_or(1), stdout, stderr));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -112,6 +106,22 @@ pub fn run_cmd_timeout(
             Err(e) => return Err(format!("wait error for {prog}: {e}")),
         }
     }
+}
+
+pub fn run_cmd_timeout(
+    prog: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(i32, String), String> {
+    let (code, stdout, stderr) = run_cmd_timeout_split(prog, args, timeout)?;
+    let combined = if stderr.trim().is_empty() {
+        stdout
+    } else if stdout.trim().is_empty() {
+        stderr
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
+    Ok((code, combined))
 }
 
 pub fn systemctl_user(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
@@ -190,6 +200,66 @@ pub fn logbook_active_recording() -> Option<String> {
         (false, true, _) => Some("screen recording in progress".into()),
         (false, false, true) => Some("recording is still saving".into()),
         _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CouplerFlushCheck {
+    NotInstalled,
+    Ok { count: usize, labels: Vec<String> },
+    Indeterminate(String),
+}
+
+/// Parses Coupler `status --json` stdout for flushing removable drives and
+/// returns `(count, sanitized_labels)`, or `Err` if JSON is malformed.
+pub fn parse_coupler_flushing_drives(raw: &str) -> Result<(usize, Vec<String>), String> {
+    let v = serde_json::from_str::<serde_json::Value>(raw)
+        .map_err(|e| format!("invalid coupler status JSON: {e}"))?;
+    let count =
+        v.get("flushing_drives")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "missing integer flushing_drives field".to_owned())? as usize;
+    let mut labels = Vec::new();
+    if let Some(arr) = v.get("drives").and_then(|x| x.as_array()) {
+        for d in arr {
+            let state = d.get("state").and_then(|s| s.as_str()).unwrap_or_default();
+            if state.eq_ignore_ascii_case("flushing") {
+                let raw_lbl = d
+                    .get("label")
+                    .or_else(|| d.get("name"))
+                    .or_else(|| d.get("id"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or_default();
+                let cleaned = depot_core::text::clean(raw_lbl, 48);
+                if !cleaned.is_empty() {
+                    labels.push(cleaned);
+                }
+            }
+        }
+    }
+    Ok((count, labels))
+}
+
+/// Queries whether Coupler is currently flushing writes to any removable drive,
+/// parsing stdout only so stderr warnings never break JSON parsing.
+pub fn coupler_flushing_drives() -> CouplerFlushCheck {
+    if depot_core::proc::find_in_path("coupler").is_none() {
+        return CouplerFlushCheck::NotInstalled;
+    }
+    match run_cmd_timeout_split("coupler", &["status", "--json"], Duration::from_secs(2)) {
+        Ok((0, stdout, _stderr)) => match parse_coupler_flushing_drives(&stdout) {
+            Ok((count, labels)) => CouplerFlushCheck::Ok { count, labels },
+            Err(e) => CouplerFlushCheck::Indeterminate(e),
+        },
+        Ok((rc, _stdout, stderr)) => {
+            let detail = depot_core::text::clean(&stderr, 80);
+            if detail.is_empty() {
+                CouplerFlushCheck::Indeterminate(format!("coupler status exited {rc}"))
+            } else {
+                CouplerFlushCheck::Indeterminate(format!("coupler status exited {rc}: {detail}"))
+            }
+        }
+        Err(e) => CouplerFlushCheck::Indeterminate(e),
     }
 }
 

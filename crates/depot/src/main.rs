@@ -1,6 +1,7 @@
 //! `lamproom`: meta-CLI and bar lamp for the Lamproom suite.
 
 mod bar;
+mod defaults_cmd;
 mod display_cmd;
 mod doctor;
 mod drawer_cfg;
@@ -44,6 +45,7 @@ fn run(args: &[String]) -> Result<i32> {
         "display" | "displays" => display_cmd::run(rest),
         "input" => input_cmd::run(rest),
         "portal" | "portals" => portal_cmd::run(rest),
+        "defaults" | "mime" => defaults_cmd::run(rest),
         "setup" => setup::run(rest),
         "session" => session_cmd::run(rest),
         "-V" | "--version" | "version" => {
@@ -63,7 +65,7 @@ fn print_help() {
         "lamproom {} - meta-CLI and theme lamp for the Lamproom suite\n\n\
          Usage:\n  \
            lamproom bar        Waybar/Gantry JSON stream for the theme lamp\n  \
-           lamproom toggle [--tab theme|displays|input|portals|suite] [--center]\n                      \
+           lamproom toggle [--tab theme|displays|input|portals|defaults|suite] [--center]\n                      \
                                Open or close the lamproom-board workbench drawer\n  \
            lamproom display <list|init|apply|confirm|revert|profile|watch>\n                      \
                                Manage monitor layouts, hotplug profiles, and 15s rollback\n  \
@@ -71,7 +73,9 @@ fn print_help() {
                                Manage keyboard, pointer, touchpad, and focus policy\n  \
            lamproom portal <status|grants|revoke|release|trigger|doctor>\n                      \
                                Manage the Lamproom XDG Desktop Portal backend and shortcuts\n  \
-           lamproom doctor [--json] [--fast] [--app <id>]\n                      \
+           lamproom defaults <list|get|set|apps|apply|prune|doctor|export>\n                      \
+                               Manage XDG default apps (alias: mime)\n  \
+           lamproom doctor [--json] [--fast] [--mime] [--app <id>]\n                      \
                                Run shared suite checks and parallel per-app doctors\n  \
            lamproom status [--json]\n                      \
                                Show active theme, bar host, drawers, daemons, and RSS\n  \

@@ -1,6 +1,7 @@
 //! Shared non-GTK primitives for `depot` (`lamproom`) and `depot-session`
 //! (`lamproom-session`).
 
+pub mod defaults;
 pub mod portal;
 pub mod prefs;
 pub mod proc;

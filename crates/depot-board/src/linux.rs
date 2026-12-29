@@ -2,11 +2,13 @@
 //! file watches on theme, drawer, and hardware state files, and clean SIGTERM exit.
 
 use crate::drawer::{Board, Msg, Tab};
+use crate::portals_tab::PortalsSubView;
 use crate::prefs::ThemePrefs;
 use bar_anchor::config;
 use bar_anchor::control::{self, Claim};
 use bar_anchor::palette;
 use bar_anchor::{Anchor, boot};
+use depot_core::defaults::DefaultsEnv;
 use depot_core::portal::{
     portal_config_path, portal_grants_path, portal_status_path, portals_conf_path,
 };
@@ -32,6 +34,7 @@ struct CliOpts {
     anchor: Option<Anchor>,
     shot: Option<String>,
     tab: Option<Tab>,
+    sub: Option<PortalsSubView>,
     portal_dialog: Option<String>,
     fixture: Option<String>,
 }
@@ -45,6 +48,7 @@ fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
         anchor: None,
         shot: None,
         tab: None,
+        sub: None,
         portal_dialog: None,
         fixture: None,
     };
@@ -53,7 +57,7 @@ fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "lamproom-board [--tab theme|displays|input|portals|suite] [--anchor <json>] [--portal-dialog <kind>] [--fixture <path.json>] [--shot <out.png>]"
+                    "lamproom-board [--tab theme|displays|input|portals|defaults|suite] [--anchor <json>] [--portal-dialog <kind>] [--fixture <path.json>] [--shot <out.png>]"
                 );
                 return Err(0);
             }
@@ -76,8 +80,11 @@ fn parse_args(args: &[String]) -> Result<CliOpts, i32> {
                 let Some(raw) = args.get(i) else {
                     return usage("--tab needs a name");
                 };
-                match Tab::parse(raw) {
-                    Some(t) => opts.tab = Some(t),
+                match Tab::parse_target(raw) {
+                    Some((t, sub)) => {
+                        opts.tab = Some(t);
+                        opts.sub = sub;
+                    }
                     None => return usage(&format!("unknown tab `{raw}`")),
                 }
             }
@@ -114,6 +121,7 @@ fn runtime_dir() -> PathBuf {
 }
 
 fn watched_files() -> Vec<PathBuf> {
+    let denv = DefaultsEnv::from_process();
     [
         palette::theme_json_path(),
         config::config_path(),
@@ -125,6 +133,9 @@ fn watched_files() -> Vec<PathBuf> {
         portal_grants_path(),
         Some(portal_status_path()),
         portals_conf_path(),
+        Some(denv.mimeapps_path()),
+        Some(denv.xdg_terminals_path()),
+        Some(denv.defaults_toml_path()),
     ]
     .into_iter()
     .flatten()
@@ -146,6 +157,7 @@ pub fn run() -> i32 {
         anchor,
         shot,
         tab,
+        sub,
         portal_dialog,
         fixture,
     } = match parse_args(&args) {
@@ -166,10 +178,14 @@ pub fn run() -> i32 {
         match control::claim(&sock, &lock) {
             Ok(Claim::Ours(server)) => Some(server),
             Ok(Claim::Taken) => {
+                let tab_str = match (tab, sub) {
+                    (_, Some(PortalsSubView::Defaults)) => Some("defaults"),
+                    (t, _) => t.map(Tab::as_str),
+                };
                 let show = serde_json::json!({
                     "cmd": "show",
                     "anchor": anchor,
-                    "tab": tab.map(Tab::as_str),
+                    "tab": tab_str,
                 });
                 return control::hand_over(&sock, &show);
             }
@@ -186,7 +202,7 @@ pub fn run() -> i32 {
     let (tx, rx) = async_channel::unbounded::<Msg>();
 
     boot::on_activate_once(&app, move |app| {
-        let board = Board::new(app, shot.is_some(), tab.unwrap_or(Tab::Theme));
+        let board = Board::new(app, shot.is_some(), tab.unwrap_or(Tab::Theme), sub);
         boot::on_terminate({
             let (board, app) = (board.clone(), app.clone());
             move || board.quit(&app)
@@ -209,11 +225,18 @@ pub fn run() -> i32 {
             server.serve(move |c: ControlMsg| {
                 let msg = match c.cmd.as_str() {
                     "refresh" => Msg::Refresh,
-                    _ => Msg::Control {
-                        cmd: c.cmd,
-                        anchor: c.anchor,
-                        tab: c.tab.as_deref().and_then(Tab::parse),
-                    },
+                    _ => {
+                        let (tab, sub) = match c.tab.as_deref().and_then(Tab::parse_target) {
+                            Some((t, s)) => (Some(t), s),
+                            None => (None, None),
+                        };
+                        Msg::Control {
+                            cmd: c.cmd,
+                            anchor: c.anchor,
+                            tab,
+                            sub,
+                        }
+                    }
                 };
                 tx.send_blocking(msg).is_ok()
             });
@@ -231,6 +254,7 @@ pub fn run() -> i32 {
             cmd: "show".into(),
             anchor,
             tab,
+            sub,
         });
         let b = board.clone();
         boot::run_loop(rx, (drawers, watches), move |msg| b.handle(msg));

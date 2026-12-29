@@ -272,8 +272,110 @@ run_shot() {
     BAR_ANCHOR_RUNTIME_DIR="$envdir/run" \
     BAR_ANCHOR_STYLE="$STYLE_CSS" \
     PALETTE_CSS="$envdir/state/lamproom/palette.css" \
-    "$BIN" "$@" --shot "$out"
+    "$BIN" "$@" --shot "$out" 2>>"$OUT_DIR/gtk-warnings.log"
 }
+
+: >"$OUT_DIR/gtk-warnings.log"
+
+cat >"$WORK/defaults-ok.json" <<'JSON'
+{
+  "audit": {
+    "issues": [],
+    "dead_count": 0,
+    "shadow_count": 0,
+    "drift_count": 0,
+    "conflict_count": 0,
+    "categories": [
+      {"slug": "browser", "label": "Browser", "is_terminal": false, "health": "ok", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"google-chrome.desktop": ["x-scheme-handler/https"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "files", "label": "File Manager", "is_terminal": false, "health": "ok", "effective": "thunar.desktop", "effective_name": "Thunar File Manager", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"thunar.desktop": ["inode/directory"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "terminal", "label": "Terminal", "is_terminal": true, "health": "ok", "effective": "kitty.desktop", "effective_name": "kitty", "source": {"kind": "user_default", "path": "/home/nate/.config/xdg-terminals.list"}, "handlers": {"kitty.desktop": ["xdg-terminals.list"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "editor", "label": "Text & Code", "is_terminal": false, "health": "ok", "effective": "neovide.desktop", "effective_name": "Neovide", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"neovide.desktop": ["text/plain"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "image", "label": "Images", "is_terminal": false, "health": "ok", "effective": "org.gnome.gthumb.desktop", "effective_name": "gThumb", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"org.gnome.gthumb.desktop": ["image/png"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "pdf", "label": "PDF & Docs", "is_terminal": false, "health": "ok", "effective": "okularApplication_pdf.desktop", "effective_name": "Okular", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"okularApplication_pdf.desktop": ["application/pdf"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "audio", "label": "Audio", "is_terminal": false, "health": "fallback", "effective": "mpv.desktop", "effective_name": "mpv Media Player", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "handlers": {"mpv.desktop": ["audio/mpeg"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "video", "label": "Video", "is_terminal": false, "health": "fallback", "effective": "mpv.desktop", "effective_name": "mpv Media Player", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "handlers": {"mpv.desktop": ["video/mp4"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "archive", "label": "Archives", "is_terminal": false, "health": "fallback", "effective": "org.gnome.FileRoller.desktop", "effective_name": "File Roller", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "handlers": {"org.gnome.FileRoller.desktop": ["application/zip"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "mail", "label": "Mail", "is_terminal": false, "health": "ok", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"google-chrome.desktop": ["x-scheme-handler/mailto"]}, "dead_defaults": [], "shadowed_by_desktop": null}
+    ]
+  },
+  "has_defaults_toml": true,
+  "category_candidates": {
+    "browser": [{"desktop_file": "google-chrome.desktop", "display_name": "Google Chrome"}],
+    "files": [{"desktop_file": "thunar.desktop", "display_name": "Thunar File Manager"}],
+    "terminal": [{"desktop_file": "kitty.desktop", "display_name": "kitty"}],
+    "editor": [{"desktop_file": "neovide.desktop", "display_name": "Neovide"}],
+    "image": [{"desktop_file": "org.gnome.gthumb.desktop", "display_name": "gThumb"}],
+    "pdf": [{"desktop_file": "okularApplication_pdf.desktop", "display_name": "Okular", "no_display": true}, {"desktop_file": "google-chrome.desktop", "display_name": "Google Chrome"}],
+    "audio": [{"desktop_file": "mpv.desktop", "display_name": "mpv Media Player"}],
+    "video": [{"desktop_file": "mpv.desktop", "display_name": "mpv Media Player"}],
+    "archive": [{"desktop_file": "org.gnome.FileRoller.desktop", "display_name": "File Roller"}],
+    "mail": [{"desktop_file": "google-chrome.desktop", "display_name": "Google Chrome"}]
+  },
+  "raw_rows": [
+    {"mime": "application/pdf", "effective": "okularApplication_pdf.desktop", "effective_name": "Okular", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "is_user_override": true, "is_scheme": false, "has_issue": false, "shadowed_by": null},
+    {"mime": "inode/directory", "effective": "thunar.desktop", "effective_name": "Thunar File Manager", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "is_user_override": true, "is_scheme": false, "has_issue": false, "shadowed_by": null},
+    {"mime": "x-scheme-handler/mailto", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "is_user_override": true, "is_scheme": true, "has_issue": false, "shadowed_by": null},
+    {"mime": "x-scheme-handler/steam", "effective": "steam.desktop", "effective_name": "Steam", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "is_user_override": false, "is_scheme": true, "has_issue": false, "shadowed_by": null}
+  ],
+  "mime_candidates": {
+    "application/pdf": [
+      {"desktop_file": "okularApplication_pdf.desktop", "display_name": "Okular", "no_display": true},
+      {"desktop_file": "google-chrome.desktop", "display_name": "Google Chrome"},
+      {"desktop_file": "obsidian.desktop", "display_name": "Obsidian"}
+    ]
+  },
+  "expanded_mime": "application/pdf"
+}
+JSON
+
+cat >"$WORK/defaults-issues.json" <<'JSON'
+{
+  "audit": {
+    "dead_count": 2,
+    "shadow_count": 1,
+    "drift_count": 1,
+    "conflict_count": 0,
+    "issues": [
+      {"severity": "fail", "kind": "dead_default", "target": "application/x-old", "message": "default 'legacy.desktop' for application/x-old is missing or hidden", "fix": "lamproom defaults prune"},
+      {"severity": "warn", "kind": "dead_added", "target": "text/plain", "message": "added association 'vim.desktop' for text/plain is missing or hidden", "fix": "lamproom defaults prune"},
+      {"severity": "warn", "kind": "shadowed", "target": "application/pdf", "message": "niri-mimeapps.list overrides application/pdf (google-chrome.desktop instead of okularApplication_pdf.desktop)", "fix": "edit ~/.config/niri-mimeapps.list"},
+      {"severity": "warn", "kind": "split_category", "target": "image", "message": "Images is split across org.gnome.gthumb.desktop, google-chrome.desktop", "fix": "lamproom defaults set image <app.desktop>"},
+      {"severity": "warn", "kind": "unset_category", "target": "terminal", "message": "Terminal has no handler", "fix": "lamproom defaults set terminal <app.desktop>"}
+    ],
+    "categories": [
+      {"slug": "browser", "label": "Browser", "is_terminal": false, "health": "ok", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"google-chrome.desktop": ["x-scheme-handler/https"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "files", "label": "File Manager", "is_terminal": false, "health": "ok", "effective": "thunar.desktop", "effective_name": "Thunar File Manager", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"thunar.desktop": ["inode/directory"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "terminal", "label": "Terminal", "is_terminal": true, "health": "unset", "effective": null, "effective_name": null, "source": {"kind": "none"}, "handlers": {}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "editor", "label": "Text & Code", "is_terminal": false, "health": "broken", "effective": "neovide.desktop", "effective_name": "Neovide", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"neovide.desktop": ["text/plain"]}, "dead_defaults": [["/home/nate/.config/mimeapps.list", "vim.desktop"]], "shadowed_by_desktop": null},
+      {"slug": "image", "label": "Images", "is_terminal": false, "health": "split", "effective": "org.gnome.gthumb.desktop", "effective_name": "gThumb", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"org.gnome.gthumb.desktop": ["image/png"], "google-chrome.desktop": ["image/webp"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "pdf", "label": "PDF & Docs", "is_terminal": false, "health": "ok", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "desktop_default", "path": "/home/nate/.config/niri-mimeapps.list"}, "handlers": {"google-chrome.desktop": ["application/pdf"]}, "dead_defaults": [], "shadowed_by_desktop": ["/home/nate/.config/niri-mimeapps.list", "google-chrome.desktop"], "shadowed_user_default": "okularApplication_pdf.desktop"},
+      {"slug": "audio", "label": "Audio", "is_terminal": false, "health": "fallback", "effective": "mpv.desktop", "effective_name": "mpv Media Player", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "handlers": {"mpv.desktop": ["audio/mpeg"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "video", "label": "Video", "is_terminal": false, "health": "fallback", "effective": "mpv.desktop", "effective_name": "mpv Media Player", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "handlers": {"mpv.desktop": ["video/mp4"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "archive", "label": "Archives", "is_terminal": false, "health": "fallback", "effective": "org.gnome.FileRoller.desktop", "effective_name": "File Roller", "source": {"kind": "cache", "path": "/usr/share/applications/mimeinfo.cache"}, "handlers": {"org.gnome.FileRoller.desktop": ["application/zip"]}, "dead_defaults": [], "shadowed_by_desktop": null},
+      {"slug": "mail", "label": "Mail", "is_terminal": false, "health": "ok", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "handlers": {"google-chrome.desktop": ["x-scheme-handler/mailto"]}, "dead_defaults": [], "shadowed_by_desktop": null}
+    ]
+  },
+  "has_defaults_toml": true,
+  "category_candidates": {
+    "terminal": [{"desktop_file": "kitty.desktop", "display_name": "kitty"}],
+    "pdf": [{"desktop_file": "okularApplication_pdf.desktop", "display_name": "Okular", "no_display": true}, {"desktop_file": "google-chrome.desktop", "display_name": "Google Chrome"}]
+  },
+  "raw_rows": [
+    {"mime": "application/pdf", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "desktop_default", "path": "/home/nate/.config/niri-mimeapps.list"}, "is_user_override": true, "is_scheme": false, "has_issue": true, "shadowed_by": "niri-mimeapps.list", "shadowed_user_default": "okularApplication_pdf.desktop"},
+    {"mime": "text/plain", "effective": "neovide.desktop", "effective_name": "Neovide", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "is_user_override": true, "is_scheme": false, "has_issue": true, "shadowed_by": null, "shadowed_user_default": null},
+    {"mime": "inode/directory", "effective": "thunar.desktop", "effective_name": "Thunar File Manager", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "is_user_override": true, "is_scheme": false, "has_issue": false, "shadowed_by": null, "shadowed_user_default": null},
+    {"mime": "x-scheme-handler/mailto", "effective": "google-chrome.desktop", "effective_name": "Google Chrome", "source": {"kind": "user_default", "path": "/home/nate/.config/mimeapps.list"}, "is_user_override": true, "is_scheme": true, "has_issue": false, "shadowed_by": null, "shadowed_user_default": null}
+  ],
+  "mime_candidates": {
+    "application/pdf": [
+      {"desktop_file": "okularApplication_pdf.desktop", "display_name": "Okular", "no_display": true},
+      {"desktop_file": "google-chrome.desktop", "display_name": "Google Chrome"},
+      {"desktop_file": "obsidian.desktop", "display_name": "Obsidian"}
+    ]
+  },
+  "expanded_mime": "application/pdf"
+}
+JSON
 
 sed -e 's/"active_theme": "nord"/"active_theme": "paper"/' \
     -e 's/"color_scheme": 1/"color_scheme": 2/' \
@@ -288,6 +390,12 @@ DEPOT_PORTAL_FIXTURE="$WORK/portals-ok.json" run_shot "$ND" "$OUT_DIR/portals-no
 DEPOT_PORTAL_FIXTURE="$WORK/portals-ok.json" run_shot "$NL" "$OUT_DIR/portals-nord-large.png" --tab portals
 DEPOT_PORTAL_FIXTURE="$WORK/portals-paper.json" run_shot "$PL" "$OUT_DIR/portals-paper-large.png" --tab portals
 DEPOT_PORTAL_FIXTURE="$WORK/portals-ugly.json" run_shot "$NL" "$OUT_DIR/portals-ugly-nord-large.png" --tab portals
+DEPOT_PORTAL_FIXTURE="$WORK/portals-ok.json" DEPOT_DEFAULTS_FIXTURE="$WORK/defaults-ok.json" run_shot "$ND" "$OUT_DIR/defaults-nord-default.png" --tab defaults
+DEPOT_PORTAL_FIXTURE="$WORK/portals-ok.json" DEPOT_DEFAULTS_FIXTURE="$WORK/defaults-ok.json" run_shot "$NL" "$OUT_DIR/defaults-nord-large.png" --tab defaults
+DEPOT_PORTAL_FIXTURE="$WORK/portals-paper.json" DEPOT_DEFAULTS_FIXTURE="$WORK/defaults-ok.json" run_shot "$PL" "$OUT_DIR/defaults-paper-large.png" --tab defaults
+DEPOT_PORTAL_FIXTURE="$WORK/portals-ok.json" DEPOT_DEFAULTS_FIXTURE="$WORK/defaults-issues.json" run_shot "$NL" "$OUT_DIR/defaults-issues-nord-large.png" --tab defaults
+DEPOT_PORTAL_FIXTURE="$WORK/portals-ok.json" DEPOT_DEFAULTS_FIXTURE="$WORK/defaults-issues.json" DEPOT_DEFAULTS_FOCUS_RAW=1 run_shot "$NL" "$OUT_DIR/defaults-raw-nord-large.png" --tab defaults
+DEPOT_PORTAL_FIXTURE="$WORK/portals-paper.json" DEPOT_DEFAULTS_FIXTURE="$WORK/defaults-issues.json" DEPOT_DEFAULTS_FOCUS_RAW=1 run_shot "$PL" "$OUT_DIR/defaults-raw-paper-large.png" --tab defaults
 run_shot "$ND" "$OUT_DIR/suite-nord-default.png" --tab suite
 
 run_shot "$NL" "$OUT_DIR/dlg-appchooser-nord-large.png" --portal-dialog app-chooser --fixture "$WORK/appchooser.json"
@@ -297,3 +405,5 @@ run_shot "$NL" "$OUT_DIR/dlg-shortcuts-nord-large.png" --portal-dialog global-sh
 run_shot "$PL" "$OUT_DIR/dlg-shortcuts-paper-large.png" --portal-dialog global-shortcuts --fixture "$WORK/shortcuts.json"
 
 ls -lh "$OUT_DIR"/*.png
+echo "=== gtk-warnings.log ==="
+cat "$OUT_DIR/gtk-warnings.log" || true
