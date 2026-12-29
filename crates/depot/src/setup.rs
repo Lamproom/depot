@@ -79,6 +79,11 @@ pub fn run(args: &[String]) -> Result<i32> {
         reload_user_daemon();
     }
 
+    #[cfg(target_os = "linux")]
+    if proc::find_in_path("lamproom-session").is_some() {
+        manual_hints.push(("Session", "lamproom session setup --apply"));
+    }
+
     if !manual_hints.is_empty() {
         println!("\nmanual / one-time steps:");
         for (name, hint) in manual_hints {

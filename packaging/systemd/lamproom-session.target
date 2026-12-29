@@ -1,0 +1,12 @@
+[Unit]
+Description=Lamproom graphical session
+# DefaultDependencies=no prevents systemd from adding implicit After= edges
+# for Wants= services that intentionally order themselves after this target.
+DefaultDependencies=no
+StopWhenUnneeded=yes
+BindsTo=graphical-session.target
+After=lamproom-session-pre.target
+Conflicts=shutdown.target
+Before=shutdown.target
+Wants=lamproom-stage2-ready.service lamproom-stage3.service
+

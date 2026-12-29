@@ -1,0 +1,11 @@
+[Unit]
+Description=Lamproom Wayland compositor (%i)
+BindsTo=lamproom-session.target graphical-session.target
+Before=lamproom-session.target graphical-session.target
+Wants=lamproom-session-pre.target graphical-session-pre.target
+After=lamproom-session-pre.target graphical-session-pre.target
+
+[Service]
+Slice=session.slice
+Type=notify
+ExecStart=/usr/bin/lamproom-session _compositor-exec %i

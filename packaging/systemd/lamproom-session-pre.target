@@ -1,0 +1,6 @@
+[Unit]
+Description=Lamproom session pre-startup target
+StopWhenUnneeded=yes
+BindsTo=graphical-session-pre.target
+After=graphical-session-pre.target
+Before=lamproom-session.target

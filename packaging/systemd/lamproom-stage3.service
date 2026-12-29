@@ -1,0 +1,11 @@
+[Unit]
+Description=Lamproom Stage 3 workspace app launcher
+ConditionEnvironment=LAMPROOM_SESSION=1
+PartOf=lamproom-session.target
+After=lamproom-stage2-ready.service gantry.service
+
+[Service]
+Slice=session-lamproom.slice
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/lamproom-session _stage3-launch

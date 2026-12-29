@@ -1,0 +1,11 @@
+[Unit]
+Description=Lamproom Stage 2 core shell readiness barrier
+ConditionEnvironment=LAMPROOM_SESSION=1
+PartOf=lamproom-session.target
+After=lamproom-session.target
+
+[Service]
+Slice=session-lamproom.slice
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/lamproom-session _stage2-wait

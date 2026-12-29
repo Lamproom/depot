@@ -49,23 +49,8 @@ impl ThemePrefs {
     }
 
     pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("path has no parent: {}", path.display()))?;
-        std::fs::create_dir_all(parent)?;
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("prefs");
-        let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
         let bytes = serde_json::to_vec_pretty(self)?;
-        std::fs::write(&tmp, bytes)?;
-        #[cfg(windows)]
-        if path.exists() {
-            let _ = std::fs::remove_file(path);
-        }
-        if let Err(e) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.into());
-        }
-        Ok(())
+        crate::session::write_atomic(path, &bytes)
     }
 
     /// Remembers `id` as the latest dark or light theme so `flip` restores it.

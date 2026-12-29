@@ -1,0 +1,222 @@
+//! Small shared helpers for `lamproom-session` (timeouts, socket polling,
+//! timestamps, and systemd helpers).
+
+use std::io::Read;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn now_epoch_s() -> u64 {
+    now_epoch_ms() / 1000
+}
+
+pub fn make_session_id() -> String {
+    format!("{}-{}", now_epoch_s(), std::process::id())
+}
+
+pub fn xdg_runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn wait_for_socket(path: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if UnixStream::connect(path).is_ok() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+pub fn run_cmd_timeout(
+    prog: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(i32, String), String> {
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn {prog}: {e}"))?;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut expected = 0usize;
+    if let Some(mut out) = child.stdout.take() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            let _ = tx.send((false, String::from_utf8_lossy(&buf).into_owned()));
+        });
+        expected += 1;
+    }
+    if let Some(mut err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.read_to_end(&mut buf);
+            let _ = tx.send((true, String::from_utf8_lossy(&buf).into_owned()));
+        });
+        expected += 1;
+    } else {
+        drop(tx);
+    }
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = String::new();
+                let mut stderr = String::new();
+                for _ in 0..expected {
+                    let wait = deadline
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(50));
+                    match rx.recv_timeout(wait) {
+                        Ok((false, s)) => stdout = s,
+                        Ok((true, s)) => stderr = s,
+                        Err(_) => break,
+                    }
+                }
+                let combined = if stderr.trim().is_empty() {
+                    stdout
+                } else if stdout.trim().is_empty() {
+                    stderr
+                } else {
+                    format!("{stdout}\n{stderr}")
+                };
+                return Ok((status.code().unwrap_or(1), combined));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{prog} timed out after {} ms", timeout.as_millis()));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("wait error for {prog}: {e}")),
+        }
+    }
+}
+
+pub fn systemctl_user(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
+    Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .status()
+}
+
+pub fn systemctl_user_quiet(args: &[&str]) -> bool {
+    Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Checks whether a systemd user unit reports `ActiveState=active`.
+pub fn unit_is_active(unit: &str) -> bool {
+    systemctl_user_quiet(&["is-active", "--quiet", unit])
+}
+
+/// Checks whether a systemd user unit is enabled or statically available.
+pub fn unit_is_enabled(unit: &str) -> bool {
+    let units = depot_core::proc::query_user_units(&[unit]);
+    units.get(unit).is_some_and(|s| s.is_enabled())
+}
+
+/// Ensures `gantry` visibility matches `want_visible` (idempotent around `gantry toggle`).
+pub fn set_gantry_visible(want_visible: bool) -> Result<(), String> {
+    if depot_core::proc::find_in_path("gantry").is_none() {
+        return Ok(());
+    }
+    let Ok((0, out)) = run_cmd_timeout("gantry", &["status", "--json"], Duration::from_secs(2))
+    else {
+        return Ok(());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&out) else {
+        return Ok(());
+    };
+    if let Some(cur) = val.get("visible").and_then(|v| v.as_bool())
+        && cur != want_visible
+    {
+        let _ = Command::new("gantry")
+            .arg("toggle")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    Ok(())
+}
+
+/// Reads whether Logbook currently has a live meeting or screen recording.
+pub fn logbook_active_recording() -> Option<String> {
+    depot_core::proc::find_in_path("logbook")?;
+    let (0, out) =
+        run_cmd_timeout("logbook", &["status", "--json"], Duration::from_secs(2)).ok()?
+    else {
+        return None;
+    };
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    let meeting = v.get("meeting").is_some_and(|x| !x.is_null());
+    let screen = v.get("screen").is_some_and(|x| !x.is_null());
+    let saving = v
+        .get("saving")
+        .and_then(|x| x.as_array())
+        .is_some_and(|a| !a.is_empty());
+    match (meeting, screen, saving) {
+        (true, true, _) => Some("meeting and screen recording in progress".into()),
+        (true, false, _) => Some("meeting recording in progress".into()),
+        (false, true, _) => Some("screen recording in progress".into()),
+        (false, false, true) => Some("recording is still saving".into()),
+        _ => None,
+    }
+}
+
+/// Removes unconnectable `.sock` files from `$XDG_RUNTIME_DIR/bar-anchor/drawers/`.
+pub fn sweep_stale_drawer_sockets() -> usize {
+    let Some(dir) = depot_core::proc::drawer_socket_dir() else {
+        return 0;
+    };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("sock")
+            && !depot_core::proc::socket_alive(&path)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Removes `bar-click.json` under `$XDG_RUNTIME_DIR/bar-anchor/` during teardown.
+pub fn remove_bar_click_file() {
+    if let Some(rt) = xdg_runtime_dir() {
+        let _ = std::fs::remove_file(rt.join("bar-anchor").join("bar-click.json"));
+    }
+}

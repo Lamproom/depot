@@ -5,8 +5,7 @@ mod drawer;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-#[path = "../../depot/src/prefs.rs"]
-mod prefs;
+use depot_core::prefs;
 
 fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]

@@ -3,12 +3,13 @@
 mod bar;
 mod doctor;
 mod drawer_cfg;
-mod prefs;
-mod proc;
+mod session_cmd;
 mod setup;
 mod status;
 mod theme;
 mod toggle;
+
+pub(crate) use depot_core::{prefs, proc};
 
 use anyhow::{Result, bail};
 
@@ -38,6 +39,7 @@ fn run(args: &[String]) -> Result<i32> {
         "scale" => drawer_cfg::run_scale(rest),
         "scrim" => drawer_cfg::run_scrim(rest),
         "setup" => setup::run(rest),
+        "session" => session_cmd::run(rest),
         "-V" | "--version" | "version" => {
             println!("lamproom {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
@@ -70,6 +72,8 @@ fn print_help() {
                                Print or set suite drawer backdrop scrim intensity\n  \
            lamproom setup [--apply] [--app <id>]\n                      \
                                Inspect or enable suite user services and print manual steps\n  \
+           lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>\n                      \
+                               Manage the Lamproom Wayland session lifecycle\n  \
            lamproom --version  Print version\n",
         env!("CARGO_PKG_VERSION")
     );

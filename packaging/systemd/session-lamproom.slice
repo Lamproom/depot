@@ -1,0 +1,3 @@
+[Unit]
+Description=Lamproom desktop shell services
+Before=slices.target

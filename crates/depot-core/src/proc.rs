@@ -1,4 +1,4 @@
-//! Cross-platform process, PATH-shadowing, and runtime socket inspection helpers.
+//! Cross-platform process, PATH-shadowing, systemd unit, and runtime socket inspection helpers.
 
 use bar_anchor::catalog::{self, AppSpec};
 use serde::Serialize;
@@ -25,7 +25,11 @@ pub struct ProcSnapshot {
 pub struct UnitState {
     pub id: String,
     pub active_state: Option<String>,
+    pub sub_state: Option<String>,
     pub unit_file_state: Option<String>,
+    pub slice: Option<String>,
+    pub result: Option<String>,
+    pub exec_main_status: Option<i32>,
 }
 
 impl UnitState {
@@ -117,7 +121,10 @@ pub fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Checks whether `~/.local/bin/<bin>` exists alongside `/usr/bin/<bin>`.
+/// Extra suite binaries outside `bar_anchor::catalog::APPS` checked for PATH shadowing.
+pub const EXTRA_SUITE_BINARIES: &[&str] = &["lamproom-session", "lamproom-polkit"];
+
+/// Checks whether `local_bin/<bin>` exists alongside `usr_bin/<bin>`.
 pub fn find_path_shadows(local_bin: &Path, usr_bin: &Path) -> Vec<PathShadow> {
     let mut out = Vec::new();
     for spec in catalog::APPS {
@@ -131,6 +138,17 @@ pub fn find_path_shadows(local_bin: &Path, usr_bin: &Path) -> Vec<PathShadow> {
                     system_path: sys,
                 });
             }
+        }
+    }
+    for &bin in EXTRA_SUITE_BINARIES {
+        let local = local_bin.join(bin);
+        let sys = usr_bin.join(bin);
+        if is_executable(&local) && is_executable(&sys) {
+            out.push(PathShadow {
+                binary: bin,
+                local_path: local,
+                system_path: sys,
+            });
         }
     }
     out
@@ -336,7 +354,7 @@ pub fn query_user_units(units: &[&str]) -> HashMap<String, UnitState> {
         .args([
             "--user",
             "show",
-            "--property=Id,ActiveState,UnitFileState",
+            "--property=Id,ActiveState,SubState,UnitFileState,Slice,Result,ExecMainStatus",
             "--no-pager",
         ])
         .args(&unique)
@@ -353,6 +371,38 @@ pub fn query_user_units(units: &[&str]) -> HashMap<String, UnitState> {
 #[cfg(not(target_os = "linux"))]
 pub fn query_user_units(_units: &[&str]) -> HashMap<String, UnitState> {
     HashMap::new()
+}
+
+/// Parses `systemctl --user show-environment` into a key-value map.
+#[cfg(target_os = "linux")]
+pub fn query_user_environment() -> BTreeMap<String, String> {
+    let Ok(out) = std::process::Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .output()
+    else {
+        return BTreeMap::new();
+    };
+    if !out.status.success() {
+        return BTreeMap::new();
+    }
+    parse_env_lines(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn query_user_environment() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
+pub fn parse_env_lines(text: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=')
+            && !k.is_empty()
+        {
+            map.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    map
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -386,7 +436,11 @@ pub fn parse_systemctl_show(output: &str, requested: &[&str]) -> HashMap<String,
         match key {
             "Id" => st.id = val.to_owned(),
             "ActiveState" if !val.is_empty() => st.active_state = Some(val.to_owned()),
+            "SubState" if !val.is_empty() => st.sub_state = Some(val.to_owned()),
             "UnitFileState" if !val.is_empty() => st.unit_file_state = Some(val.to_owned()),
+            "Slice" if !val.is_empty() => st.slice = Some(val.to_owned()),
+            "Result" if !val.is_empty() => st.result = Some(val.to_owned()),
+            "ExecMainStatus" if !val.is_empty() => st.exec_main_status = val.parse().ok(),
             _ => {}
         }
     }
@@ -559,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_batched_systemctl_show_output() {
+    fn parses_batched_systemctl_show_output_with_extended_fields() {
         let req = dedup_units(&[
             "switchyard.service",
             "alias-unit.service",
@@ -578,31 +632,51 @@ mod tests {
         let sample = "\
 Id=switchyard.service
 ActiveState=active
+SubState=running
 UnitFileState=enabled
+Slice=session-lamproom.slice
+Result=success
+ExecMainStatus=0
 
 Id=canonical.service
 ActiveState=inactive
+SubState=dead
 UnitFileState=disabled
+Slice=app.slice
+Result=exit-code
+ExecMainStatus=1
 
 Id=missing.service
 ActiveState=inactive
+SubState=dead
 UnitFileState=
+Slice=
+Result=success
+ExecMainStatus=0
 ";
         let map = parse_systemctl_show(sample, &req);
         assert_eq!(map.len(), 3);
         let sw = map.get("switchyard.service").unwrap();
         assert!(sw.is_enabled());
         assert!(sw.is_active());
+        assert_eq!(sw.sub_state.as_deref(), Some("running"));
+        assert_eq!(sw.slice.as_deref(), Some("session-lamproom.slice"));
+        assert_eq!(sw.result.as_deref(), Some("success"));
+        assert_eq!(sw.exec_main_status, Some(0));
 
         // Matched by position so alias names resolve even when Id differs.
         let alias = map.get("alias-unit.service").unwrap();
         assert_eq!(alias.id, "canonical.service");
         assert!(!alias.is_enabled());
         assert!(!alias.is_active());
+        assert_eq!(alias.slice.as_deref(), Some("app.slice"));
+        assert_eq!(alias.result.as_deref(), Some("exit-code"));
+        assert_eq!(alias.exec_main_status, Some(1));
 
         let missing = map.get("missing.service").unwrap();
         assert_eq!(missing.active_state.as_deref(), Some("inactive"));
         assert_eq!(missing.unit_file_state, None);
+        assert_eq!(missing.slice, None);
         assert!(!missing.is_enabled());
 
         // Fallback to Id lookup when stanza count differs from request list.
@@ -612,6 +686,18 @@ UnitFileState=
         assert_eq!(sw_fb.active_state.as_deref(), Some("failed"));
         assert!(sw_fb.is_enabled());
         assert!(!sw_fb.is_active());
+    }
+
+    #[test]
+    fn parses_env_lines_cleanly() {
+        let map = parse_env_lines("WAYLAND_DISPLAY=wayland-1\nEMPTY=\nNOEQ\nFOO=a=b\n");
+        assert_eq!(
+            map.get("WAYLAND_DISPLAY").map(String::as_str),
+            Some("wayland-1")
+        );
+        assert_eq!(map.get("EMPTY").map(String::as_str), Some(""));
+        assert_eq!(map.get("FOO").map(String::as_str), Some("a=b"));
+        assert!(!map.contains_key("NOEQ"));
     }
 
     #[test]
@@ -672,15 +758,21 @@ UnitFileState=
         let sys = dir.join("sys");
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(&sys).unwrap();
-        for p in [local.join("rh"), sys.join("rh"), sys.join("yard")] {
+        for p in [
+            local.join("rh"),
+            sys.join("rh"),
+            sys.join("yard"),
+            local.join("lamproom-session"),
+            sys.join("lamproom-session"),
+        ] {
             std::fs::write(&p, "#!/bin/sh\n").unwrap();
             let mut perms = std::fs::metadata(&p).unwrap().permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&p, perms).unwrap();
         }
         let shadows = find_path_shadows(&local, &sys);
-        assert_eq!(shadows.len(), 1);
-        assert_eq!(shadows[0].binary, "rh");
+        let names: Vec<&str> = shadows.iter().map(|s| s.binary).collect();
+        assert_eq!(names, vec!["rh", "lamproom-session"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

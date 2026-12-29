@@ -29,6 +29,18 @@ Meta-CLI and standalone theme lamp for the [Lamproom](https://github.com/Lamproo
 
 - `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every drawer at once.
 - `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims the screen behind it.
+- `lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>`: delegates to `lamproom-session` (Linux) for orchestrated Wayland startup, slice/env hygiene, crash recovery, guarded teardown, rolling live reload of upgraded binaries, and boot timeline reporting.
+
+## Session manager (`lamproom-session`)
+
+`lamproom-session` (Linux, zero GTK) orchestrates the full Wayland session lifecycle from `/usr/share/wayland-sessions/lamproom.desktop` or `tty1` login:
+
+- **Stage 0:** single-session lock, crash-loop guard, hardware GPU detection (NVIDIA env vars only when the proprietary driver is active), curated environment allowlist, theme/GTK pre-sync, and stale drawer socket sweep.
+- **Stage 1:** compositor launch (`niri`, `sway`, or `hyprland`) inside `session.slice` with output-settle wait.
+- **Stage 2:** ordered shell daemon startup inside `session-lamproom.slice` (under `session.slice`), waiting on daemon sockets before starting `gantry.service` and applying Daypress wallpaper after `awww-daemon` is listening.
+- **Stage 3:** declarative workspace apps from `~/.config/lamproom/session.toml` launched directly into `app.slice` transient scopes after the bar and wallpaper are painted.
+- **Teardown & reload:** `preflight`/`stop` checks active Switchyard jobs, Logbook recordings (`--flush`), and Roundhouse upgrades (blocking logout, reboot, and poweroff during an active update), revokes Signal Box grants across clean/crash/safe exits, closes GUI windows cleanly, and stops session targets. `reload --upgraded` rolling-restarts stale binaries (including stray out-of-unit daemons and `gantry.service` when lamp `bar` children are stale) without interrupting active recordings or grants.
+- **Setup:** `lamproom-session setup --apply` installs slice, profile-skip condition, and ordering drop-ins under `~/.config/systemd/user/` (for shell daemons, `gantry.service`, `points.service`, and `voxtype.service`) and seeds `~/.config/lamproom/session.toml` if absent. `switchyard.service` stays on `graphical-session.target` until Switchyard reads the user systemd environment per task.
 
 ## Config
 

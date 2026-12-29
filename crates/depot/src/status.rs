@@ -37,6 +37,8 @@ pub struct SuiteStatus {
     pub duplicate_bars: Vec<String>,
     pub deleted_exe_pids: Vec<String>,
     pub total_rss_mib: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<depot_core::session::SessionStatusSummary>,
 }
 
 pub fn run(args: &[String]) -> Result<i32> {
@@ -134,6 +136,28 @@ pub fn run(args: &[String]) -> Result<i32> {
         .collect();
 
     let total_rss_mib = proc::total_rss_kib(&procs) as f64 / 1024.0;
+    let session_summary = {
+        let tl = depot_core::session::timeline_path()
+            .and_then(|p| depot_core::session::read_timeline(&p));
+        let drift = depot_core::session::audit_session_slices();
+        let active = std::env::var_os("LAMPROOM_SESSION_ID").is_some_and(|v| !v.is_empty());
+        (active || tl.is_some() || !drift.is_empty()).then(|| {
+            depot_core::session::SessionStatusSummary {
+                active,
+                profile: std::env::var("LAMPROOM_SESSION_PROFILE")
+                    .ok()
+                    .or_else(|| tl.as_ref().map(|t| t.profile.clone())),
+                compositor: std::env::var("XDG_CURRENT_DESKTOP")
+                    .ok()
+                    .or_else(|| tl.as_ref().map(|t| t.compositor.clone())),
+                session_id: std::env::var("LAMPROOM_SESSION_ID")
+                    .ok()
+                    .or_else(|| tl.as_ref().map(|t| t.session_id.clone())),
+                boot_total_ms: tl.as_ref().map(|t| t.total_ms),
+                slice_drift_count: drift.len(),
+            }
+        })
+    };
     let status = SuiteStatus {
         theme: palette::active_theme().as_str().into(),
         daypress_theme: proc::detect_daypress_theme().map(|t| t.as_str().into()),
@@ -144,6 +168,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         duplicate_bars,
         deleted_exe_pids,
         total_rss_mib,
+        session: session_summary,
     };
 
     if as_json {
@@ -209,6 +234,17 @@ pub fn run(args: &[String]) -> Result<i32> {
         }
         if !status.deleted_exe_pids.is_empty() {
             println!("stale binaries: {}", status.deleted_exe_pids.join(", "));
+        }
+        if let Some(s) = &status.session {
+            println!(
+                "session   : active={} profile={} boot={}ms slice_drift={}",
+                s.active,
+                s.profile.as_deref().unwrap_or("-"),
+                s.boot_total_ms
+                    .map(|m| m.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                s.slice_drift_count
+            );
         }
     }
     Ok(0)

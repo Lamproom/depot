@@ -210,23 +210,31 @@ fn run_shared_checks() -> Vec<Check> {
         });
 
         let shadow_h = scope.spawn(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            let shadows = proc::find_path_shadows(
-                &home.join(".local/bin"),
-                PathBuf::from("/usr/bin").as_path(),
-            );
-            Some(if shadows.is_empty() {
+            let usr_bin = PathBuf::from("/usr/bin");
+            let mut found = Vec::new();
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                for s in proc::find_path_shadows(&home.join(".local/bin"), usr_bin.as_path()) {
+                    found.push(format!("~/.local/bin/{}", s.binary));
+                }
+            }
+            #[cfg(unix)]
+            for s in proc::find_path_shadows(
+                PathBuf::from("/usr/local/bin").as_path(),
+                usr_bin.as_path(),
+            ) {
+                found.push(format!("/usr/local/bin/{}", s.binary));
+            }
+            Some(if found.is_empty() {
                 Check {
                     name: "PATH shadow".into(),
                     level: Level::Ok,
-                    detail: "no ~/.local/bin binaries shadow /usr/bin".into(),
+                    detail: "no ~/.local/bin or /usr/local/bin binaries shadow /usr/bin".into(),
                 }
             } else {
-                let names: Vec<&str> = shadows.iter().map(|s| s.binary).collect();
                 Check {
                     name: "PATH shadow".into(),
                     level: Level::Warn,
-                    detail: format!("~/.local/bin shadows /usr/bin: {}", names.join(", ")),
+                    detail: format!("shadows /usr/bin: {}", found.join(", ")),
                 }
             })
         });
@@ -336,7 +344,10 @@ fn run_shared_checks() -> Vec<Check> {
         #[cfg(target_os = "linux")]
         let polkit_h = scope.spawn(check_polkit);
 
-        let mut out = Vec::with_capacity(9);
+        #[cfg(target_os = "linux")]
+        let session_h = scope.spawn(check_session_health);
+
+        let mut out = Vec::with_capacity(12);
         out.push(comp_h.join().expect("compositor check panicked"));
         out.extend(proc_h.join().expect("proc check panicked"));
         if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
@@ -352,8 +363,100 @@ fn run_shared_checks() -> Vec<Check> {
         }
         #[cfg(target_os = "linux")]
         out.push(polkit_h.join().expect("polkit check panicked"));
+        #[cfg(target_os = "linux")]
+        out.extend(session_h.join().expect("session check panicked"));
         out
     })
+}
+
+/// Checks session slice placement, systemd/GPU env parity, and the last boot timeline.
+#[cfg(target_os = "linux")]
+fn check_session_health() -> Vec<Check> {
+    use depot_core::session;
+    let mut out = Vec::with_capacity(4);
+
+    if let (_, Some(err)) = session::SessionConfig::load_checked() {
+        out.push(Check {
+            name: "session config".into(),
+            level: Level::Fail,
+            detail: err,
+        });
+    }
+
+    let drift = session::audit_session_slices();
+    if drift.is_empty() {
+        out.push(Check {
+            name: "session slices".into(),
+            level: Level::Ok,
+            detail: "active shell daemons run in a session slice".into(),
+        });
+    } else {
+        let items: Vec<String> = drift
+            .iter()
+            .map(|d| format!("{}({})", d.unit, d.slice))
+            .collect();
+        out.push(Check {
+            name: "session slices".into(),
+            level: Level::Warn,
+            detail: format!(
+                "outside session slice (run `lamproom session setup --apply`): {}",
+                items.join(", ")
+            ),
+        });
+    }
+
+    let env_map = proc::query_user_environment();
+    let gpu = session::detect_gpu();
+    let env_issues = session::audit_env_parity(&env_map, gpu);
+    if env_issues.is_empty() {
+        out.push(Check {
+            name: "session env".into(),
+            level: Level::Ok,
+            detail: format!("gpu={:?} env consistent", gpu.vendor),
+        });
+    } else {
+        out.push(Check {
+            name: "session env".into(),
+            level: Level::Warn,
+            detail: env_issues.join("; "),
+        });
+    }
+
+    if let Some(tl) = session::timeline_path().and_then(|p| session::read_timeline(&p)) {
+        let warns = tl
+            .spans
+            .iter()
+            .filter(|s| s.status == session::SpanStatus::Warn)
+            .count();
+        let fails = tl
+            .spans
+            .iter()
+            .filter(|s| s.status == session::SpanStatus::Fail)
+            .count();
+        let level = if fails > 0 {
+            Level::Fail
+        } else if warns > 0 {
+            Level::Warn
+        } else {
+            Level::Ok
+        };
+        out.push(Check {
+            name: "boot timeline".into(),
+            level,
+            detail: format!(
+                "{} ms (profile={}, compositor={}, warn={}, fail={})",
+                tl.total_ms, tl.profile, tl.compositor, warns, fails
+            ),
+        });
+    } else {
+        out.push(Check {
+            name: "boot timeline".into(),
+            level: Level::Info,
+            detail: "no lamproom-session boot timeline recorded yet".into(),
+        });
+    }
+
+    out
 }
 
 /// The Polkit agent is optional: another one may serve the session, so only a

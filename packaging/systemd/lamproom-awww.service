@@ -1,0 +1,12 @@
+[Unit]
+Description=Lamproom wallpaper daemon (awww)
+ConditionEnvironment=LAMPROOM_SESSION=1
+PartOf=lamproom-session.target
+After=lamproom-session.target
+
+[Service]
+Slice=session-lamproom.slice
+Type=simple
+ExecStart=/usr/bin/awww-daemon
+Restart=on-failure
+RestartSec=2

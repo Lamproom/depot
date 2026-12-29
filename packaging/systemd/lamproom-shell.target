@@ -1,0 +1,5 @@
+[Unit]
+Description=Lamproom desktop shell daemons
+StopWhenUnneeded=yes
+PartOf=lamproom-session.target
+After=lamproom-session.target

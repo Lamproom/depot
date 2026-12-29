@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply Daypress wallpaper after awww-daemon socket is ready
+ConditionEnvironment=LAMPROOM_SESSION=1
+PartOf=lamproom-session.target
+Wants=lamproom-awww.service
+After=lamproom-awww.service
+
+[Service]
+Slice=session-lamproom.slice
+Type=oneshot
+ExecStart=/usr/bin/lamproom-session _daypress-apply
