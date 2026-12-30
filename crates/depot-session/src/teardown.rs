@@ -316,7 +316,14 @@ pub fn collect_preflight(action: StopAction) -> PreflightReport {
     let mut warnings = Vec::new();
 
     // Switchyard jobs: only running/building jobs block reboot/poweroff; queued jobs warn.
-    let (running_jobs, queued_jobs) = query_switchyard_jobs();
+    let (running_jobs, queued_jobs) = query_switchyard_jobs().unwrap_or_else(|| {
+        warnings.push(GuardBlocker {
+            source: "switchyard".into(),
+            message: "Switchyard did not say what it runs: a build may be going".into(),
+            resolvable_with_flush: false,
+        });
+        Default::default()
+    });
     if !running_jobs.is_empty() {
         let summary = if running_jobs.len() == 1 {
             format!("{} is running", running_jobs[0])
@@ -418,20 +425,18 @@ pub fn collect_preflight(action: StopAction) -> PreflightReport {
     }
 }
 
-fn query_switchyard_jobs() -> (Vec<String>, Vec<String>) {
+/// What Switchyard runs and what it has queued; None when it is installed and
+/// does not say, which is not the same as nothing.
+fn query_switchyard_jobs() -> Option<(Vec<String>, Vec<String>)> {
     if depot_core::proc::find_in_path("yard").is_none() {
-        return (Vec::new(), Vec::new());
+        return Some((Vec::new(), Vec::new()));
     }
     let Ok((0, out)) = util::run_cmd_timeout("yard", &["ls", "--json"], Duration::from_secs(2))
     else {
-        return (Vec::new(), Vec::new());
+        return None;
     };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&out) else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(arr) = val.as_array() else {
-        return (Vec::new(), Vec::new());
-    };
+    let val = serde_json::from_str::<serde_json::Value>(&out).ok()?;
+    let arr = val.as_array()?;
     let mut running = Vec::new();
     let mut queued = Vec::new();
     for t in arr {
@@ -447,7 +452,7 @@ fn query_switchyard_jobs() -> (Vec<String>, Vec<String>) {
             _ => {}
         }
     }
-    (running, queued)
+    Some((running, queued))
 }
 
 fn notify_desktop(body: &str) {
