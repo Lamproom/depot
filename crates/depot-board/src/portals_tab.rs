@@ -551,7 +551,7 @@ impl PortalsTab {
         // Confirmation-only switch: state updates only after async config save & reload.
         let w = Rc::downgrade(self);
         let cfg_clone = cfg.clone();
-        let (sw_row, _sw, _upd) = kit::switch_row(
+        let (sw_row, _sw) = kit::switch_row(
             "sync-drawer-scale",
             "Mirror drawer scale",
             Some("opt-in"),
@@ -570,7 +570,6 @@ impl PortalsTab {
                         }
                     });
                 }
-                false
             },
         );
         card.append(&sw_row);

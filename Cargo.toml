@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.4"
+version = "0.8.5"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -19,7 +19,7 @@ repository = "https://github.com/Lamproom/depot"
 authors = ["Nathaniel Inman"]
 
 [workspace.dependencies]
-bar-anchor = { git = "https://github.com/Lamproom/bar-anchor", tag = "v0.15.6" }
+bar-anchor = { git = "https://github.com/Lamproom/bar-anchor", tag = "v0.15.7" }
 anyhow = "1"
 async-channel = "2"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
