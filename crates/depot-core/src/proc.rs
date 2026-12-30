@@ -12,6 +12,8 @@ pub struct ProcEntry {
     pub comm: String,
     pub args: Vec<String>,
     pub deleted_exe: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted_libs: bool,
     /// Runs from a cargo `target/` directory: a build or a test, not the desktop's.
     #[serde(skip)]
     pub build_tree: bool,
@@ -187,6 +189,16 @@ pub fn find_deleted_exes(procs: &[ProcEntry]) -> Vec<ProcEntry> {
     procs
         .iter()
         .filter(|p| p.deleted_exe && !p.build_tree)
+        .cloned()
+        .collect()
+}
+
+/// Returns suite processes whose executable or mapped system shared libraries
+/// were replaced/unlinked since start (`(deleted)`).
+pub fn find_stale_procs(procs: &[ProcEntry]) -> Vec<ProcEntry> {
+    procs
+        .iter()
+        .filter(|p| (p.deleted_exe || p.deleted_libs) && !p.build_tree)
         .cloned()
         .collect()
 }
@@ -372,12 +384,14 @@ pub fn scan_proc_dir(proc_root: &Path, page_size: u64) -> ProcSnapshot {
         .flatten()
         .any(|p| in_target_dir(p));
         let deleted_exe = exe_replaced_in(&dir);
+        let deleted_libs = deleted_libs_in(&dir);
         snap.suite_procs.push(ProcEntry {
             pid,
             rss_kib,
             comm,
             args,
             deleted_exe,
+            deleted_libs,
             build_tree,
         });
     }
@@ -387,6 +401,59 @@ pub fn scan_proc_dir(proc_root: &Path, page_size: u64) -> ProcSnapshot {
 /// Whether the program `pid` runs was replaced on disk since it started.
 pub fn exe_replaced(pid: u32) -> bool {
     exe_replaced_in(&PathBuf::from(format!("/proc/{pid}")))
+}
+
+/// Whether `/proc/<pid>/maps` text references a deleted system shared library.
+pub fn maps_has_deleted_shared_lib(maps: &str) -> bool {
+    for line in maps.lines() {
+        let mut rest = line;
+        let mut fields = 0;
+        while fields < 5 {
+            rest = rest.trim_start();
+            let Some(pos) = rest.find(char::is_whitespace) else {
+                rest = "";
+                break;
+            };
+            rest = &rest[pos..];
+            fields += 1;
+        }
+        if fields < 5 {
+            continue;
+        }
+        let path = rest.trim();
+        let Some(raw) = path.strip_suffix(" (deleted)") else {
+            continue;
+        };
+        let in_sys_lib = raw.starts_with("/usr/lib/")
+            || raw.starts_with("/usr/lib64/")
+            || raw.starts_with("/lib/")
+            || raw.starts_with("/lib64/");
+        if in_sys_lib && (raw.ends_with(".so") || raw.contains(".so.")) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn deleted_libs_in(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("maps")).is_ok_and(|maps| maps_has_deleted_shared_lib(&maps))
+}
+
+/// Whether `pid` has a mapped system shared library replaced on disk since start.
+#[cfg(target_os = "linux")]
+pub fn has_deleted_libs(pid: u32) -> bool {
+    deleted_libs_in(&PathBuf::from(format!("/proc/{pid}")))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn has_deleted_libs(_pid: u32) -> bool {
+    false
+}
+
+/// Whether `pid` runs a replaced executable or maps a deleted system shared library.
+pub fn proc_stale(pid: u32) -> bool {
+    exe_replaced(pid) || has_deleted_libs(pid)
 }
 
 fn exe_replaced_in(dir: &Path) -> bool {
@@ -688,6 +755,7 @@ mod tests {
                 .to_owned(),
             args: args.iter().map(|s| (*s).to_owned()).collect(),
             deleted_exe,
+            deleted_libs: false,
             build_tree: args.first().is_some_and(|a| in_target_dir(Path::new(a))),
         }
     }
@@ -935,6 +1003,48 @@ ExecMainStatus=0
         let shadows = find_path_shadows(&local, &sys);
         let names: Vec<&str> = shadows.iter().map(|s| s.binary).collect();
         assert_eq!(names, vec!["rh", "lamproom-session"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_detects_only_deleted_system_shared_libs() {
+        let clean = "\
+7fc706a00000-7fc706dc2000 r--p 00000000 00:23 1132071 /usr/lib/libgtk-4.so.1.1800.0
+7fc70e774000-7fc70e778000 r--p 00000000 00:23 2159520 /usr/lib/libnss_systemd.so.2
+7fc70e800000-7fc70ea52000 rw-s 00000000 00:01 99 /memfd:wayland-cursor (deleted)
+7fc70ea52000-7fc70ea73000 r--p 00000000 00:24 12 /tmp/plugin.so (deleted)
+7fc70ea73000-7fc70ea93000 r--p 00000000 00:23 44 /usr/share/icons/hicolor/icon-theme.cache (deleted)
+7fc70ea93000-7fc70eab3000 r--p 00000000 00:23 45 /usr/lib/locale/locale-archive (deleted)
+7fc70eab3000-7fc70ead3000 rw-p 00000000 00:00 0
+";
+        assert!(!maps_has_deleted_shared_lib(clean));
+
+        let gtk_upgraded = format!(
+            "{clean}7fc70f000000-7fc70f100000 r-xp 00000000 00:23 1132099 /usr/lib/libgtk-4.so.1.1800.0 (deleted)\n"
+        );
+        assert!(maps_has_deleted_shared_lib(&gtk_upgraded));
+
+        let glibc_upgraded =
+            "7fc70f000000-7fc70f100000 r-xp 00000000 00:23 123 /lib64/libc.so.6 (deleted)\n";
+        assert!(maps_has_deleted_shared_lib(glibc_upgraded));
+
+        let unversioned_so = "7fc70f000000-7fc70f100000 r-xp 00000000 00:23 124 /usr/lib/gtk-4.0/modules/libfoo.so (deleted)\n";
+        assert!(maps_has_deleted_shared_lib(unversioned_so));
+
+        let dir = std::env::temp_dir().join(format!("depot-maps-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("200");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("cmdline"), b"/usr/bin/gantry-bar\0").unwrap();
+        std::fs::write(p.join("comm"), "gantry-bar\n").unwrap();
+        std::fs::write(p.join("statm"), "100 50 10 0 0 0 0\n").unwrap();
+        std::fs::write(p.join("maps"), &gtk_upgraded).unwrap();
+        let snap = scan_proc_dir(&dir, 4096);
+        assert_eq!(snap.suite_procs.len(), 1);
+        assert!(!snap.suite_procs[0].deleted_exe);
+        assert!(snap.suite_procs[0].deleted_libs);
+        assert_eq!(find_stale_procs(&snap.suite_procs).len(), 1);
+        assert!(find_deleted_exes(&snap.suite_procs).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

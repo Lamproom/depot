@@ -105,11 +105,12 @@ pub fn reload_cli(args: &[String]) -> Result<i32> {
     let active = |unit: &str| states.get(unit).is_some_and(|s| s.is_active());
     let main_pid = |unit: &str| states.get(unit).and_then(|s| s.main_pid);
     // Judged by the daemon itself: a stale `yard bar` or `coupler watch`
-    // elsewhere says nothing about the daemon of the same app.
-    let stale = |unit: &str| main_pid(unit).is_some_and(proc::exe_replaced);
+    // elsewhere says nothing about the daemon of the same app. Deleted system
+    // shared libraries in `/proc/<pid>/maps` count too (glibc/gtk4 upgrades).
+    let stale = |unit: &str| main_pid(unit).is_some_and(proc::proc_stale);
     let wants = |app: &str| filter_app.as_deref().is_none_or(|f| f == app);
 
-    let stale_procs = proc::find_deleted_exes(&own_procs());
+    let stale_procs = proc::find_stale_procs(&own_procs());
     let mut run = Reload::new(dry_run);
 
     if wants("depot") {
@@ -635,6 +636,7 @@ mod tests {
             comm: String::new(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             deleted_exe: true,
+            deleted_libs: false,
             build_tree: false,
         }
     }
@@ -712,5 +714,26 @@ mod tests {
         );
         let manager = env(&[("WAYLAND_DISPLAY", "wayland-1")]);
         assert!(missing_display_env(&manager, &own).is_empty());
+    }
+
+    #[test]
+    fn deleted_shared_libs_trigger_reload_while_preserving_holds() {
+        let mut grantd = proc_entry(10, &["/usr/bin/broker", "grantd"]);
+        grantd.deleted_exe = false;
+        grantd.deleted_libs = true;
+        let mut lamp = proc_entry(11, &["/usr/bin/rh", "bar"]);
+        lamp.deleted_exe = false;
+        lamp.deleted_libs = true;
+        let mut build = proc_entry(12, &["/home/n/target/debug/rh", "bar"]);
+        build.deleted_exe = false;
+        build.deleted_libs = true;
+        build.build_tree = true;
+
+        let stale = proc::find_stale_procs(&[grantd, lamp, build]);
+        assert_eq!(stale.len(), 2);
+        let lamps = stale_lamp_ids(&stale, |p| p.pid == 11);
+        assert_eq!(lamps, HashSet::from(["roundhouse"]));
+        assert!(should_restart_gantry(None, false, false, &lamps));
+        assert!(gantry_hold(&stale, |p| p.pid == 10).is_some());
     }
 }
