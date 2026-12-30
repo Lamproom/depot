@@ -527,7 +527,7 @@ fn run_managed_session(
     let _ = write_profile_skip_markers(&profile_cfg);
 
     let s0_env_start = boot_start.elapsed().as_millis() as u64;
-    let (_env_map, gpu_desc) = env::build_and_export(cfg, kind.as_str(), profile, &session_id)?;
+    let (env_map, gpu_desc) = env::build_and_export(cfg, kind.as_str(), profile, &session_id)?;
     spans.push(StageSpan {
         stage: 0,
         name: "env+gpu".into(),
@@ -541,7 +541,7 @@ fn run_managed_session(
     });
 
     let s0_theme_start = boot_start.elapsed().as_millis() as u64;
-    let theme_detail = env::presync_theme();
+    let theme_detail = env::presync_theme(env_map.get("XCURSOR_THEME").map(String::as_str));
     let swept = util::sweep_stale_drawer_sockets();
     spans.push(StageSpan {
         stage: 0,

@@ -20,7 +20,13 @@ pub const CURATED_PASSTHROUGH_KEYS: &[&str] = &[
     "ANDROID_SDK_ROOT",
     "GRADLE_USER_HOME",
     "ANDROID_AVD_HOME",
+    "XCURSOR_THEME",
+    "XCURSOR_SIZE",
 ];
+
+/// One cursor for Wayland, XWayland, GTK and Qt apps, unless the user set another.
+pub const DEFAULT_CURSOR_THEME: &str = "Adwaita";
+pub const DEFAULT_CURSOR_SIZE: &str = "24";
 
 /// Session variables unset during clean shutdown / teardown.
 pub const SESSION_UNSET_KEYS: &[&str] = &[
@@ -412,6 +418,13 @@ pub fn build_session_env(
         }
     }
 
+    for (key, default) in [
+        ("XCURSOR_THEME", DEFAULT_CURSOR_THEME),
+        ("XCURSOR_SIZE", DEFAULT_CURSOR_SIZE),
+    ] {
+        env.entry(key.to_owned())
+            .or_insert_with(|| default.to_owned());
+    }
     env.insert("XDG_SESSION_TYPE".into(), "wayland".into());
     env.insert("XDG_CURRENT_DESKTOP".into(), compositor.into());
     env.insert("XDG_SESSION_DESKTOP".into(), compositor.into());
@@ -974,6 +987,10 @@ mod tests {
         assert!(!env_amd.contains_key("_"));
         assert!(!env_amd.contains_key("LIBVA_DRIVER_NAME"));
         assert_eq!(
+            env_amd.get("XCURSOR_THEME").map(String::as_str),
+            Some("Adwaita")
+        );
+        assert_eq!(
             env_amd.get("QT_QPA_PLATFORM").map(String::as_str),
             Some("wayland;xcb")
         );
@@ -986,7 +1003,12 @@ mod tests {
             vendor: GpuVendor::Nvidia,
             nvidia_proprietary: true,
         };
+        host.insert("XCURSOR_THEME".into(), "mine".into());
         let env_nv = build_session_env(&cfg, "niri", "desk", "s2", nv, &host);
+        assert_eq!(
+            env_nv.get("XCURSOR_THEME").map(String::as_str),
+            Some("mine")
+        );
         assert_eq!(
             env_nv.get("GBM_BACKEND").map(String::as_str),
             Some("nvidia-drm")

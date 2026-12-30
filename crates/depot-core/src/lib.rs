@@ -7,5 +7,6 @@ pub mod prefs;
 pub mod proc;
 pub mod session;
 pub mod text;
+pub mod toolkits;
 #[cfg(target_os = "linux")]
 pub mod watch;

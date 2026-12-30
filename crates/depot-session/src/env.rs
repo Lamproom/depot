@@ -4,8 +4,8 @@
 use crate::util;
 use anyhow::{Context, Result, bail};
 use bar_anchor::palette;
-use depot_core::prefs::ThemePrefs;
 use depot_core::session::{self, NVIDIA_ENV_KEYS, SESSION_UNSET_KEYS, SessionConfig};
+use depot_core::toolkits;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
@@ -109,39 +109,17 @@ pub fn unset_session_env() {
     unset_env_keys(&keys);
 }
 
-/// Ensures `theme.json` and `palette.css` exist and applies matching GTK
-/// `color-scheme` and `gtk-theme` via `gsettings` before any GUI starts.
-pub fn presync_theme() -> String {
+/// Ensures `theme.json` and `palette.css` exist and carries the theme to GTK,
+/// Qt and KDE apps before any of them starts.
+pub fn presync_theme(cursor: Option<&str>) -> String {
     let active = palette::active_theme();
     let json_ok = palette::theme_json_path().is_some_and(|p| p.exists());
     let css_ok = palette::theme_css_path().is_some_and(|p| p.exists());
     if !json_ok || !css_ok {
         let _ = palette::write_active(active);
     }
-
-    let _prefs = ThemePrefs::load();
-    let color_scheme = if active.is_light() {
-        "prefer-light"
-    } else {
-        "prefer-dark"
-    };
-    let gtk_theme = if active.is_light() {
-        "Adwaita"
-    } else {
-        "Nordic"
-    };
-
-    if depot_core::proc::find_in_path("gsettings").is_some() {
-        for (key, val) in [("color-scheme", color_scheme), ("gtk-theme", gtk_theme)] {
-            let _ = Command::new("gsettings")
-                .args(["set", "org.gnome.desktop.interface", key, val])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-    }
-    format!("{} ({color_scheme}, {gtk_theme})", active.as_str())
+    let synced = toolkits::sync_active(cursor);
+    format!("{}, toolkits {synced}", active.as_str())
 }
 
 pub fn build_and_export(

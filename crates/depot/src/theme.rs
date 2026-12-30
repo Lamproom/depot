@@ -14,6 +14,9 @@ struct ThemeOutput {
     bar_anchor_file: Option<String>,
     gantry: String,
     daypress: String,
+    /// Qt, KDE and GTK settings; only when a theme was set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    toolkits: Option<String>,
 }
 
 pub fn run(args: &[String]) -> Result<i32> {
@@ -48,6 +51,7 @@ pub fn run(args: &[String]) -> Result<i32> {
             daypress: dp
                 .map(|t| t.as_str().to_owned())
                 .unwrap_or_else(|| "unknown".into()),
+            toolkits: None,
         };
         if as_json {
             println!("{}", serde_json::to_string_pretty(&out)?);
@@ -83,6 +87,7 @@ pub fn run(args: &[String]) -> Result<i32> {
     prefs.record(target);
     let _ = prefs.save();
     let json_path = palette::write_active(target)?;
+    let toolkits_status = depot_core::toolkits::sync_active(None);
 
     let gantry_status = if proc::gantry_socket_path().is_some_and(|p| proc::socket_alive(&p))
         && proc::find_in_path("gantry").is_some()
@@ -126,6 +131,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         bar_anchor_file: Some(json_path.display().to_string()),
         gantry: gantry_status,
         daypress: daypress_status,
+        toolkits: Some(toolkits_status),
     };
     if as_json {
         println!("{}", serde_json::to_string_pretty(&out)?);
@@ -134,6 +140,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         println!("drawers  : wrote {} (+ palette.css)", json_path.display());
         println!("gantry   : {}", out.gantry);
         println!("daypress : {}", out.daypress);
+        println!("toolkits : {}", out.toolkits.as_deref().unwrap_or_default());
     }
     Ok(0)
 }

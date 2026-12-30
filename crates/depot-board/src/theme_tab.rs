@@ -365,6 +365,12 @@ impl ThemeTab {
             eprintln!("lamproom-board: apply theme failed: {e:#}");
             return;
         }
+        std::thread::spawn(|| {
+            let status = depot_core::toolkits::sync_active(None);
+            if status.starts_with("error") {
+                eprintln!("lamproom-board: toolkits: {status}");
+            }
+        });
         if sync_wp && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none() {
             self.schedule_daypress(id);
         } else {
