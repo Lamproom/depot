@@ -229,6 +229,11 @@ fn spawn_ctl_socket(hub: Hub, conn: Connection) -> Result<std::path::PathBuf> {
     if let Some(parent) = sock_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // A second portal (a test on another bus, say) must not take the running
+    // one's socket away. Only a socket nobody answers is left over.
+    if std::os::unix::net::UnixStream::connect(&sock_path).is_ok() {
+        anyhow::bail!("another lamproom-portal answers on {}", sock_path.display());
+    }
     let _ = std::fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path)
         .with_context(|| format!("binding {}", sock_path.display()))?;
