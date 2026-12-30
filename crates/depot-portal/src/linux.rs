@@ -14,12 +14,12 @@ use futures_core::Stream;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 use zbus::message::{Header, Type as MessageType};
 use zbus::{
@@ -136,6 +136,7 @@ impl SessionObject {
 }
 
 static QUIT_FD: AtomicI32 = AtomicI32::new(-1);
+static BUS_LOST: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_quit(_: libc::c_int) {
     let fd = QUIT_FD.load(Ordering::Relaxed);
@@ -222,6 +223,24 @@ async fn hear_departures(hub: Hub, conn: Connection, mut stream: MessageStream) 
         hub.inhibit.cleanup_owner(&conn, &name).await;
         hub.shortcuts.cleanup_owner(&conn, &name).await;
     }
+    // The stream ends only with the connection. Nobody can call this process
+    // any more, and it would otherwise outlive its bus for good.
+    BUS_LOST.store(true, Ordering::Relaxed);
+    on_quit(0);
+}
+
+/// Quits once another process owns the name: every call goes there now.
+async fn hear_name_lost(mut stream: MessageStream) {
+    if next_msg(&mut stream).await.is_some() {
+        eprintln!("lamproom-portal: another process took the D-Bus name, quitting");
+        on_quit(0);
+    }
+}
+
+/// Which file a path names, to tell our socket from one bound there later.
+fn file_id(path: &std::path::Path) -> Option<(u64, u64)> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    Some((m.dev(), m.ino()))
 }
 
 fn spawn_ctl_socket(hub: Hub, conn: Connection) -> Result<std::path::PathBuf> {
@@ -483,7 +502,7 @@ fn run_inner() -> Result<()> {
     inhibit.set_on_change(on_change.clone());
     shortcuts.set_on_change(on_change.clone());
 
-    let (conn, departures) = zbus::block_on(async {
+    let (conn, departures, name_lost) = zbus::block_on(async {
         let conn = zbus::connection::Builder::session()
             .method_timeout(Duration::from_secs(5))
             .serve_at(PORTAL_PATH, settings.clone())
@@ -501,7 +520,15 @@ fn run_inner() -> Result<()> {
             .arg(2, "")
             .build()?;
         let departures = MessageStream::for_match_rule(rule, &conn, None).await?;
-        zbus::Result::Ok((conn, departures))
+        let rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .sender("org.freedesktop.DBus")
+            .interface("org.freedesktop.DBus")
+            .member("NameLost")
+            .arg(0, bus_name.as_str())
+            .build()?;
+        let name_lost = MessageStream::for_match_rule(rule, &conn, None).await?;
+        zbus::Result::Ok((conn, departures, name_lost))
     })
     .context("connecting to session bus")?;
 
@@ -513,6 +540,9 @@ fn run_inner() -> Result<()> {
             .name("portal-departures".into())
             .spawn(move || zbus::block_on(hear_departures(hub, conn, departures)))?;
     }
+    std::thread::Builder::new()
+        .name("portal-name".into())
+        .spawn(move || zbus::block_on(hear_name_lost(name_lost)))?;
 
     let flags = zbus::fdo::RequestNameFlags::DO_NOT_QUEUE;
     match zbus::block_on(conn.request_name_with_flags(bus_name.as_str(), flags)) {
@@ -544,6 +574,7 @@ fn run_inner() -> Result<()> {
     }
 
     let sock_path = spawn_ctl_socket(hub.clone(), conn.clone())?;
+    let sock_id = file_id(&sock_path);
     hub.write_status();
     eprintln!(
         "lamproom-portal: {} serving {bus_name} (sock {})",
@@ -551,8 +582,8 @@ fn run_inner() -> Result<()> {
         sock_path.display()
     );
 
-    // Block until SIGTERM/SIGINT writes to quit_w. Leave the byte unread so the
-    // settings watcher thread also observes POLLIN and exits cleanly before we close quit_r.
+    // Block until a signal, a lost bus or a lost name writes to quit_w. Leave the byte
+    // unread so the watcher threads also observe POLLIN and exit.
     let mut fds = [libc::pollfd {
         fd: quit_r,
         events: libc::POLLIN,
@@ -578,12 +609,16 @@ fn run_inner() -> Result<()> {
     hub.access.cancel_all();
     hub.shortcuts.cancel_all();
     zbus::block_on(hub.inhibit.release_all());
-    let _ = std::fs::remove_file(&sock_path);
-    let _ = std::fs::remove_file(portal_status_path());
-    unsafe {
-        libc::close(quit_r);
-        libc::close(quit_w);
+    if sock_id.is_some() && file_id(&sock_path) == sock_id {
+        // The socket goes last: a new portal starts once nothing answers on it.
+        let _ = std::fs::remove_file(portal_status_path());
+        let _ = std::fs::remove_file(&sock_path);
     }
+    if BUS_LOST.load(Ordering::Relaxed) {
+        // A failure, so systemd starts a fresh one if the bus comes back.
+        bail!("the session bus is gone");
+    }
+    // The pipe stays open: a late signal or thread may still write to it.
     Ok(())
 }
 

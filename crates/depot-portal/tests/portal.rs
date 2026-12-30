@@ -106,6 +106,33 @@ else:
     script
 }
 
+fn portal_command(dir: &Path, address: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lamproom-portal"));
+    cmd.env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir.join("run"))
+        .env("BAR_ANCHOR_RUNTIME_DIR", dir.join("run"))
+        .env("DEPOT_PORTAL_SKIP_GSETTINGS", "1")
+        .env("DEPOT_PORTAL_NO_LOGIND", "1")
+        .env_remove("NIRI_SOCKET")
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    cmd
+}
+
+fn wait_exit(child: &mut Child) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let _ = child.kill();
+    panic!("lamproom-portal was still running after 8s");
+}
+
 fn spawn_env(name: &str) -> PrivateBus {
     let dir = std::env::temp_dir().join(format!("depot-portal-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -160,19 +187,8 @@ fn spawn_env(name: &str) -> PrivateBus {
     let address = addr.trim().to_owned();
 
     let stub = write_stub_dialog(&dir);
-    let bin = env!("CARGO_BIN_EXE_lamproom-portal");
-    let portal = Command::new(bin)
-        .env("DBUS_SESSION_BUS_ADDRESS", &address)
-        .env("XDG_CONFIG_HOME", &cfg_dir)
-        .env("XDG_STATE_HOME", &state_dir)
-        .env("XDG_RUNTIME_DIR", &rt_dir)
-        .env("BAR_ANCHOR_RUNTIME_DIR", &rt_dir)
+    let portal = portal_command(&dir, &address)
         .env("DEPOT_PORTAL_DIALOG_BIN", &stub)
-        .env("DEPOT_PORTAL_SKIP_GSETTINGS", "1")
-        .env("DEPOT_PORTAL_NO_LOGIND", "1")
-        .env_remove("NIRI_SOCKET")
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn lamproom-portal");
 
@@ -621,4 +637,17 @@ fn global_shortcuts_protects_binds_triggers_suppresses_when_locked_and_revokes()
 
     // Keep cfg_dir reference clean.
     assert!(bus.cfg_dir.exists());
+}
+
+#[test]
+fn a_portal_never_outlives_its_bus_or_displaces_a_running_one() {
+    let mut bus = spawn_env("lifetime");
+
+    let mut second = portal_command(&bus.dir, &bus.address).spawn().unwrap();
+    assert!(!wait_exit(&mut second).success());
+    assert!(ctl(&bus, &PortalCtlRequest::Status).ok);
+
+    bus.daemon.kill().unwrap();
+    assert!(!wait_exit(&mut bus.portal).success());
+    assert!(!bus.rt_dir.join("lamproom/portal.sock").exists());
 }
