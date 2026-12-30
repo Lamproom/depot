@@ -687,6 +687,25 @@ fn check_portals() -> Check {
         );
     }
 
+    // Lineside serves two portals, and xdg-desktop-portal asks it only where
+    // this file names it.
+    if proc::find_in_path("lineside").is_some() {
+        let elsewhere: Vec<String> = ["ScreenCast", "Screenshot"]
+            .into_iter()
+            .filter(|p| conf.effective_backend(p).first().map(String::as_str) != Some("lineside"))
+            .map(|p| format!("org.freedesktop.impl.portal.{p}=lineside"))
+            .collect();
+        if !elsewhere.is_empty() {
+            return check(
+                Level::Warn,
+                format!(
+                    "Lineside is installed but not routed; add {}",
+                    elsewhere.join(" and ")
+                ),
+            );
+        }
+    }
+
     let st = PortalStatus::load();
     if !st.shortcuts_kdl_valid
         && let Some(err) = st.shortcuts_error.as_deref()
