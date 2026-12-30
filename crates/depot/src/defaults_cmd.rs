@@ -23,6 +23,8 @@ pub fn run(args: &[String]) -> Result<i32> {
         "prune" => cmd_prune(rest),
         "doctor" | "check" => cmd_doctor(rest),
         "export" => cmd_export(),
+        "route" => cmd_route(rest),
+        "open" => cmd_open(rest),
         "-h" | "--help" | "help" => {
             print_help();
             Ok(0)
@@ -44,7 +46,9 @@ fn print_help() {
                                                      3-way merge defaults.toml into mimeapps.list\n  \
            prune [--dry-run] [--json]                Remove missing/hidden entries from user files\n  \
            doctor [--json]                           Audit defaults, dead entries, shadows, and drift\n  \
-           export                                    Print defaults.toml from current live defaults"
+           export                                    Print defaults.toml from current live defaults\n  \
+           route <URL> [--json]                      Resolve target Chrome profile and zone for a URL\n  \
+           open <URL...>                             Open URL(s) in their routed Chrome profile"
     );
 }
 
@@ -510,5 +514,83 @@ fn cmd_export() -> Result<i32> {
     let env = DefaultsEnv::from_process();
     let catalog = DesktopCatalog::load(&env);
     print!("{}", defaults::export_toml(&env, &catalog)?);
+    Ok(0)
+}
+
+fn cmd_route(args: &[String]) -> Result<i32> {
+    let mut as_json = false;
+    let mut url: Option<String> = None;
+    for a in args {
+        match a.as_str() {
+            "--json" => as_json = true,
+            "-h" | "--help" => {
+                println!("usage: lamproom defaults route <URL> [--json]");
+                return Ok(0);
+            }
+            s if s.starts_with('-') => bail!("unknown flag '{s}' for defaults route"),
+            s if url.is_none() => url = Some(s.to_owned()),
+            s => bail!("unexpected argument '{s}' for defaults route"),
+        }
+    }
+    let Some(url) = url else {
+        bail!("usage: lamproom defaults route <URL> [--json]");
+    };
+    let env = DefaultsEnv::from_process();
+    let cfg = DefaultsConfig::load(&env)?.unwrap_or_default();
+    let m = defaults::resolve_browser_route(&cfg.browser_routing, &url);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&m)?);
+    } else {
+        let pat = m.matched_pattern.as_deref().unwrap_or("default");
+        println!("{}  zone={}  rule={pat}", m.profile, m.zone);
+    }
+    Ok(0)
+}
+
+fn cmd_open(args: &[String]) -> Result<i32> {
+    let mut urls = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("usage: lamproom defaults open <URL...>");
+                return Ok(0);
+            }
+            s => urls.push(s.to_owned()),
+        }
+    }
+    if urls.is_empty() {
+        bail!("usage: lamproom defaults open <URL...>");
+    }
+    let env = DefaultsEnv::from_process();
+    let cfg = DefaultsConfig::load(&env)?.unwrap_or_default();
+    let bin = {
+        let raw = cfg.browser_routing.browser_bin.trim();
+        if raw.is_empty() {
+            "google-chrome-stable"
+        } else {
+            raw
+        }
+    };
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for url in urls {
+        let m = defaults::resolve_browser_route(&cfg.browser_routing, &url);
+        if !groups.contains_key(&m.profile) {
+            order.push(m.profile.clone());
+        }
+        groups.entry(m.profile).or_default().push(url);
+    }
+    for prof in order {
+        let list = &groups[&prof];
+        let mut cmd = Command::new(bin);
+        cmd.arg(format!("--profile-directory={prof}"))
+            .args(list)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .map_err(|e| anyhow::anyhow!("launching '{bin}' for profile '{prof}': {e}"))?;
+    }
     Ok(0)
 }

@@ -132,7 +132,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "depot"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "depot-board"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "depot-core"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "depot-hw"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "depot-polkit"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "depot-portal"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "depot-session"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bar-anchor",

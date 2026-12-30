@@ -10,3 +10,4 @@ pub mod text;
 pub mod toolkits;
 #[cfg(target_os = "linux")]
 pub mod watch;
+pub mod zones;

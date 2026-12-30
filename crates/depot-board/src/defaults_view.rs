@@ -5,8 +5,8 @@
 
 use crate::kit::{self, Emphasis, Mark, Tone};
 use depot_core::defaults::{
-    self, CATEGORIES, CategoryHealth, CategoryStatus, DefaultsAudit, DefaultsConfig, DefaultsEnv,
-    DesktopCatalog, IssueSeverity, MimeOverviewRow,
+    self, BrowserRoutingConfig, CATEGORIES, CategoryHealth, CategoryStatus, DefaultsAudit,
+    DefaultsConfig, DefaultsEnv, DesktopCatalog, IssueSeverity, MimeOverviewRow,
 };
 use depot_core::text::clean;
 use gtk::prelude::*;
@@ -71,6 +71,7 @@ pub struct DefaultsViewFixture {
 struct LoadedData {
     audit: DefaultsAudit,
     has_defaults_toml: bool,
+    browser_routing: BrowserRoutingConfig,
     category_candidates: BTreeMap<String, Vec<CandidateChoice>>,
     raw_rows: Vec<MimeOverviewRow>,
     mime_candidates: BTreeMap<String, Vec<CandidateChoice>>,
@@ -87,6 +88,7 @@ pub struct DefaultsView {
     note_box: gtk::Box,
     note_label: gtk::Label,
     health_box: gtk::Box,
+    routing_box: gtk::Box,
     categories_box: gtk::Box,
     raw_count_badge: gtk::Label,
     filter_buttons: Vec<(RawFilter, gtk::Button)>,
@@ -130,6 +132,7 @@ impl DefaultsView {
             Some(f) => LoadedData {
                 audit: f.audit.clone(),
                 has_defaults_toml: f.has_defaults_toml,
+                browser_routing: BrowserRoutingConfig::default(),
                 category_candidates: f.category_candidates.clone(),
                 raw_rows: f.raw_rows.clone(),
                 mime_candidates: f.mime_candidates.clone(),
@@ -137,6 +140,7 @@ impl DefaultsView {
             None => LoadedData {
                 audit: DefaultsAudit::default(),
                 has_defaults_toml: false,
+                browser_routing: BrowserRoutingConfig::default(),
                 category_candidates: BTreeMap::new(),
                 raw_rows: Vec::new(),
                 mime_candidates: BTreeMap::new(),
@@ -156,6 +160,7 @@ impl DefaultsView {
         note_box.append(&note_label);
 
         let health_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let routing_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let categories_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
         // Raw MIME card keeps Entry and filter chips alive across rebuilds so
@@ -198,6 +203,7 @@ impl DefaultsView {
 
         body.append(&note_box);
         body.append(&health_box);
+        body.append(&routing_box);
         body.append(&categories_box);
         body.append(&raw_card);
 
@@ -209,6 +215,7 @@ impl DefaultsView {
             note_box,
             note_label,
             health_box,
+            routing_box,
             categories_box,
             raw_count_badge,
             filter_buttons,
@@ -353,10 +360,63 @@ impl DefaultsView {
         self.rebuilding.set(true);
         self.sync_note();
         self.rebuild_health();
+        self.rebuild_routing();
         self.rebuild_categories_if_changed();
         self.sync_filter_chips();
         self.rebuild_raw_results();
         self.rebuilding.set(false);
+    }
+
+    fn rebuild_routing(&self) {
+        let win = self.window.borrow().clone();
+        Self::clear_if_focused(win.as_ref(), &self.routing_box);
+        let data = self.data.borrow();
+        let routing = &data.browser_routing;
+        if routing.rules.is_empty() || self.focus_raw_shot {
+            self.routing_box.set_visible(false);
+            return;
+        }
+        self.routing_box.set_visible(true);
+        let card = kit::card(None, Emphasis::Quiet);
+        let total_patterns: usize = routing.rules.iter().map(|r| r.patterns.len()).sum();
+        let badge = kit::badge(&format!("{total_patterns} patterns"), Tone::Frost);
+        badge.add_css_class("num");
+        card.append(&kit::heading(
+            "BROWSER PROFILE ROUTING",
+            Some(badge.upcast_ref()),
+            None,
+        ));
+        for rule in &routing.rules {
+            let zone_label = if rule.zone.is_empty() {
+                "custom"
+            } else {
+                rule.zone.as_str()
+            };
+            let tone = match zone_label {
+                "work" => Tone::Caution,
+                "personal" => Tone::Frost,
+                _ => Tone::Idle,
+            };
+            let preview: Vec<&str> = rule.patterns.iter().take(4).map(String::as_str).collect();
+            let mut detail = preview.join(", ");
+            if rule.patterns.len() > 4 {
+                detail.push_str(&format!(" (+{} more)", rule.patterns.len() - 4));
+            }
+            card.append(&kit::mark_row_detail(
+                Mark::Note,
+                &format!("{} -> {}", clean(zone_label, 18), clean(&rule.profile, 18)),
+                &format!("{} rule(s)", rule.patterns.len()),
+                Some(tone),
+                Some(&clean(&detail, 120)),
+            ));
+        }
+        if !routing.default_profile.trim().is_empty() {
+            card.append(&kit::label(
+                &format!("Default fallback: {}", routing.default_profile.trim()),
+                &["k-detail", "dim"],
+            ));
+        }
+        self.routing_box.append(&card);
     }
 
     fn sync_note(&self) {
@@ -963,6 +1023,10 @@ fn load_live_data() -> LoadedData {
         Err(e) => (None, Some(format!("{e:#}"))),
     };
     let has_defaults_toml = env.defaults_toml_path().exists();
+    let browser_routing = cfg
+        .as_ref()
+        .map(|c| c.browser_routing.clone())
+        .unwrap_or_default();
     let audit =
         defaults::audit_defaults_with_cfg_error(&env, &catalog, cfg.as_ref(), cfg_err.as_deref());
     let mut category_candidates = BTreeMap::new();
@@ -998,6 +1062,7 @@ fn load_live_data() -> LoadedData {
     LoadedData {
         audit,
         has_defaults_toml,
+        browser_routing,
         category_candidates,
         raw_rows,
         mime_candidates,

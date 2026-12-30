@@ -73,8 +73,8 @@ fn print_help() {
                                Manage keyboard, pointer, touchpad, and focus policy\n  \
            lamproom portal <status|grants|revoke|release|trigger|doctor>\n                      \
                                Manage the Lamproom XDG Desktop Portal backend and shortcuts\n  \
-           lamproom defaults <list|get|set|apps|apply|prune|doctor|export>\n                      \
-                               Manage XDG default apps (alias: mime)\n  \
+           lamproom defaults <list|get|set|apps|apply|prune|doctor|export|route|open>\n                      \
+                               Manage XDG default apps and browser profile routing (alias: mime)\n  \
            lamproom doctor [--json] [--fast] [--mime] [--app <id>]\n                      \
                                Run shared suite checks and parallel per-app doctors\n  \
            lamproom status [--json]\n                      \

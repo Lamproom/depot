@@ -1243,6 +1243,7 @@ MimeType=text/html;x-scheme-handler/https;
             config_dirs: vec![],
             desktops: vec!["niri".to_owned()],
             defaults_config_override: None,
+            chrome_config_dir: dir.join("cfg/google-chrome"),
         };
         assert!(desktop::lookup_app_in(&env, "thunar").is_none());
         assert!(desktop::lookup_app_in(&env, "org.example.App").is_some());

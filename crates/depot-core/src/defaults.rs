@@ -169,6 +169,7 @@ pub struct DefaultsEnv {
     pub config_dirs: Vec<PathBuf>,
     pub desktops: Vec<String>,
     pub defaults_config_override: Option<PathBuf>,
+    pub chrome_config_dir: PathBuf,
 }
 
 fn home_dir() -> PathBuf {
@@ -276,6 +277,8 @@ impl DefaultsEnv {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
 
+        let chrome_config_dir = config_home.join("google-chrome");
+
         Self {
             config_home,
             state_home,
@@ -283,6 +286,7 @@ impl DefaultsEnv {
             config_dirs,
             desktops,
             defaults_config_override,
+            chrome_config_dir,
         }
     }
 
@@ -2227,10 +2231,160 @@ fn resolve_category_preloaded(
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct BrowserRouteRule {
+    pub zone: String,
+    pub profile: String,
+    pub patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserRoutingConfig {
+    pub default_profile: String,
+    pub browser_bin: String,
+    pub rules: Vec<BrowserRouteRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserRouteMatch {
+    pub url: String,
+    pub profile: String,
+    pub zone: String,
+    pub matched_pattern: Option<String>,
+}
+
+pub fn resolve_browser_route(cfg: &BrowserRoutingConfig, url: &str) -> BrowserRouteMatch {
+    let default_profile = if cfg.default_profile.trim().is_empty() {
+        "Default".to_owned()
+    } else {
+        cfg.default_profile.trim().to_owned()
+    };
+    let fallback = || BrowserRouteMatch {
+        url: url.to_owned(),
+        profile: default_profile.clone(),
+        zone: "default".to_owned(),
+        matched_pattern: None,
+    };
+
+    let Some((host, path)) = parse_http_url(url) else {
+        return fallback();
+    };
+
+    // Precedence: tier 3 (host + path prefix) > tier 2 (exact host) > tier 1 (wildcard suffix).
+    let mut best: Option<((u8, usize, usize), &BrowserRouteRule, &str)> = None;
+    for rule in &cfg.rules {
+        if rule.profile.trim().is_empty() {
+            continue;
+        }
+        for pat_raw in &rule.patterns {
+            if let Some(score) = score_browser_pattern(pat_raw, &host, &path)
+                && best.is_none_or(|(b, _, _)| score > b)
+            {
+                best = Some((score, rule, pat_raw.as_str()));
+            }
+        }
+    }
+
+    match best {
+        Some((_, rule, pat)) => BrowserRouteMatch {
+            url: url.to_owned(),
+            profile: rule.profile.trim().to_owned(),
+            zone: if rule.zone.trim().is_empty() {
+                "custom".to_owned()
+            } else {
+                rule.zone.trim().to_owned()
+            },
+            matched_pattern: Some(pat.to_owned()),
+        },
+        None => fallback(),
+    }
+}
+
+fn parse_http_url(raw: &str) -> Option<(String, String)> {
+    let s = raw.trim();
+    let (scheme, rest) = s.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|i| &host_port[..=i])
+            .unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    }
+    .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let tail = &rest[auth_end..];
+    let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
+    let path_part = &tail[..path_end];
+    let path = if path_part.is_empty() {
+        "/".to_owned()
+    } else {
+        path_part.to_ascii_lowercase()
+    };
+    Some((host, path))
+}
+
+fn score_browser_pattern(pat_raw: &str, host: &str, path: &str) -> Option<(u8, usize, usize)> {
+    let p = pat_raw.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return None;
+    }
+    let p = p
+        .strip_prefix("https://")
+        .or_else(|| p.strip_prefix("http://"))
+        .unwrap_or(&p);
+    let (pat_host, pat_path_raw) = match p.split_once('/') {
+        Some((h, rest)) => (h, Some(format!("/{rest}"))),
+        None => (p, None),
+    };
+    let pat_path = pat_path_raw.map(|pp| {
+        let trimmed = pp.trim_end_matches("/**").trim_end_matches("/*");
+        trimmed.trim_end_matches('/').to_owned()
+    });
+    let path_matches = match pat_path.as_deref() {
+        None | Some("") => true,
+        Some(prefix) => path == prefix || path.starts_with(&format!("{prefix}/")),
+    };
+    if !path_matches {
+        return None;
+    }
+    let path_len = pat_path.as_deref().map_or(0, str::len);
+    if let Some(suffix) = pat_host.strip_prefix("*.") {
+        if suffix.is_empty() {
+            return None;
+        }
+        let dot_suffix = format!(".{suffix}");
+        if host.ends_with(&dot_suffix) && host.len() > dot_suffix.len() {
+            let tier = if path_len > 0 { 3 } else { 1 };
+            return Some((tier, path_len, suffix.len()));
+        }
+        return None;
+    }
+    if host == pat_host {
+        let tier = if path_len > 0 { 3 } else { 2 };
+        return Some((tier, path_len, pat_host.len()));
+    }
+    None
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct DefaultsConfig {
     pub categories: BTreeMap<String, String>,
     pub mime: BTreeMap<String, String>,
     pub remove: BTreeMap<String, Vec<String>>,
+    pub browser_routing: BrowserRoutingConfig,
 }
 
 impl DefaultsConfig {
@@ -3270,6 +3424,60 @@ pub fn audit_defaults_with_cfg_error(
                 fix: "lamproom defaults apply".to_owned(),
             });
         }
+        if !cfg.browser_routing.rules.is_empty() {
+            let bin = cfg.browser_routing.browser_bin.trim();
+            if !bin.is_empty() {
+                let bp = Path::new(bin);
+                let ok = if bp.is_absolute() {
+                    bp.is_file()
+                } else {
+                    crate::proc::find_in_path(bin).is_some()
+                };
+                if !ok {
+                    audit.issues.push(AuditIssue {
+                        severity: IssueSeverity::Fail,
+                        kind: IssueKind::InvalidConfig,
+                        target: "browser_routing.browser_bin".to_owned(),
+                        message: format!("browser binary '{bin}' not found"),
+                        fix: format!("edit {}", env.defaults_toml_path().display()),
+                    });
+                }
+            }
+            let mut checked_profiles = BTreeSet::new();
+            if !cfg.browser_routing.default_profile.trim().is_empty() {
+                checked_profiles.insert(cfg.browser_routing.default_profile.trim());
+            }
+            for rule in &cfg.browser_routing.rules {
+                if !rule.profile.trim().is_empty() {
+                    checked_profiles.insert(rule.profile.trim());
+                }
+            }
+            for prof in checked_profiles {
+                if !env.chrome_config_dir.join(prof).is_dir() {
+                    audit.issues.push(AuditIssue {
+                        severity: IssueSeverity::Warn,
+                        kind: IssueKind::InvalidConfig,
+                        target: format!("browser_routing.{prof}"),
+                        message: format!(
+                            "Chrome profile '{}' not found under {}",
+                            prof,
+                            env.chrome_config_dir.display()
+                        ),
+                        fix: "sign into the profile in Chrome or update defaults.toml".to_owned(),
+                    });
+                }
+            }
+            if cfg.categories.get("browser").map(String::as_str) != Some("lamproom-browser.desktop")
+            {
+                audit.issues.push(AuditIssue {
+                    severity: IssueSeverity::Warn,
+                    kind: IssueKind::Drift,
+                    target: "browser_routing".to_owned(),
+                    message: "browser_routing rules are set, but categories.browser is not lamproom-browser.desktop".to_owned(),
+                    fix: "set browser = \"lamproom-browser.desktop\" in defaults.toml and run lamproom defaults apply --force".to_owned(),
+                });
+            }
+        }
     }
 
     audit
@@ -3366,6 +3574,7 @@ mod tests {
         ] {
             std::fs::create_dir_all(d).unwrap();
         }
+        let chrome_config_dir = config_home.join("google-chrome");
         let env = DefaultsEnv {
             config_home,
             state_home,
@@ -3373,6 +3582,7 @@ mod tests {
             config_dirs: vec![sys_cfg],
             desktops: vec!["niri".to_owned()],
             defaults_config_override: None,
+            chrome_config_dir,
         };
         (root, env)
     }
@@ -4556,6 +4766,76 @@ mod tests {
         );
         assert_eq!(resolve_mime(&env, &cat, "text/custom-b").effective, None);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn browser_routing_precedence_and_audit() {
+        let cfg = BrowserRoutingConfig {
+            default_profile: "Profile 3".to_owned(),
+            browser_bin: "sh".to_owned(),
+            rules: vec![
+                BrowserRouteRule {
+                    zone: "work".to_owned(),
+                    profile: "Profile 1".to_owned(),
+                    patterns: vec![
+                        "gitlab.com/digitalturbine".to_owned(),
+                        "*.atlassian.net".to_owned(),
+                    ],
+                },
+                BrowserRouteRule {
+                    zone: "personal".to_owned(),
+                    profile: "Profile 3".to_owned(),
+                    patterns: vec!["github.com".to_owned(), "frosty.house".to_owned()],
+                },
+            ],
+        };
+        let r1 = resolve_browser_route(&cfg, "https://gitlab.com/digitalturbine/foo");
+        assert_eq!(
+            (r1.profile.as_str(), r1.zone.as_str()),
+            ("Profile 1", "work")
+        );
+        let r2 = resolve_browser_route(&cfg, "https://github.com/Lamproom/depot");
+        assert_eq!(
+            (r2.profile.as_str(), r2.zone.as_str()),
+            ("Profile 3", "personal")
+        );
+        let r3 = resolve_browser_route(&cfg, "https://digital-turbine.atlassian.net/browse/DT-1");
+        assert_eq!(
+            (r3.profile.as_str(), r3.zone.as_str()),
+            ("Profile 1", "work")
+        );
+        let r4 = resolve_browser_route(&cfg, "https://frosty.house/status");
+        assert_eq!(
+            (r4.profile.as_str(), r4.zone.as_str()),
+            ("Profile 3", "personal")
+        );
+        let r5 = resolve_browser_route(&cfg, "https://example.org");
+        assert_eq!(
+            (r5.profile.as_str(), r5.zone.as_str()),
+            ("Profile 3", "default")
+        );
+        let r6 = resolve_browser_route(&cfg, "file:///tmp/index.html");
+        assert_eq!(
+            (r6.profile.as_str(), r6.zone.as_str()),
+            ("Profile 3", "default")
+        );
+
+        let (root, env) = make_temp_env("browser-routing");
+        std::fs::create_dir_all(env.chrome_config_dir.join("Profile 1")).unwrap();
+        let cat = DesktopCatalog::load(&env);
+        let dcfg = DefaultsConfig {
+            browser_routing: cfg,
+            ..Default::default()
+        };
+        let audit = audit_defaults(&env, &cat, Some(&dcfg));
+        assert!(
+            audit
+                .issues
+                .iter()
+                .any(|i| i.target == "browser_routing.Profile 3")
+        );
+        assert!(audit.issues.iter().any(|i| i.target == "browser_routing"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

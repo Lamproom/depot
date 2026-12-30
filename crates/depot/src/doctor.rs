@@ -363,8 +363,9 @@ fn run_shared_checks() -> Vec<Check> {
         let hw_h = scope.spawn(check_hardware);
 
         let defaults_h = scope.spawn(check_default_apps);
+        let zones_h = scope.spawn(check_zone_hygiene);
 
-        let mut out = Vec::with_capacity(15);
+        let mut out = Vec::with_capacity(16);
         out.push(comp_h.join().expect("compositor check panicked"));
         out.extend(proc_h.join().expect("proc check panicked"));
         if let Some(c) = shadow_h.join().expect("PATH shadow check panicked") {
@@ -387,8 +388,49 @@ fn run_shared_checks() -> Vec<Check> {
         #[cfg(target_os = "linux")]
         out.push(hw_h.join().expect("hardware check panicked"));
         out.push(defaults_h.join().expect("default apps check panicked"));
+        out.push(zones_h.join().expect("zone hygiene check panicked"));
         out
     })
+}
+
+fn check_zone_hygiene() -> Check {
+    use depot_core::defaults::{DefaultsConfig, DefaultsEnv};
+    let env = DefaultsEnv::from_process();
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let sites = home.join("Sites");
+    let broker_installed = proc::find_in_path("broker").is_some();
+    let audit =
+        depot_core::zones::audit_zone_hygiene(&home, &env.config_home, &sites, broker_installed);
+    let routing_note = match DefaultsConfig::load(&env) {
+        Ok(Some(cfg)) if !cfg.browser_routing.rules.is_empty() => {
+            format!("{} browser rule(s)", cfg.browser_routing.rules.len())
+        }
+        _ => "browser routing off".to_owned(),
+    };
+    if audit.ok {
+        return Check {
+            name: "zone hygiene".into(),
+            level: Level::Ok,
+            detail: format!(
+                "{} work / {} personal repo(s) isolated, zones.toml {}, {routing_note}",
+                audit.work_repos,
+                audit.personal_repos,
+                if audit.broker_zones_present {
+                    "present"
+                } else {
+                    "absent"
+                }
+            ),
+        };
+    }
+    Check {
+        name: "zone hygiene".into(),
+        level: Level::Fail,
+        detail: audit.issues.join("; "),
+    }
 }
 
 fn check_default_apps() -> Check {
