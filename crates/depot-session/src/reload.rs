@@ -571,6 +571,7 @@ mod tests {
                 comm: app.binary.into(),
                 args: vec![format!("/usr/bin/{}", app.binary), "bar".into()],
                 deleted_exe: true,
+                build_tree: false,
             },
             proc::ProcEntry {
                 pid: 101,
@@ -578,6 +579,7 @@ mod tests {
                 comm: other.binary.into(),
                 args: vec![format!("/usr/bin/{}", other.binary), "daemon".into()],
                 deleted_exe: true,
+                build_tree: false,
             },
         ];
 

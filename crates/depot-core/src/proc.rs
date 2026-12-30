@@ -12,6 +12,9 @@ pub struct ProcEntry {
     pub comm: String,
     pub args: Vec<String>,
     pub deleted_exe: bool,
+    /// Runs from a cargo `target/` directory: a build or a test, not the desktop's.
+    #[serde(skip)]
+    pub build_tree: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +33,7 @@ pub struct UnitState {
     pub slice: Option<String>,
     pub result: Option<String>,
     pub exec_main_status: Option<i32>,
+    pub main_pid: Option<u32>,
 }
 
 impl UnitState {
@@ -180,27 +184,58 @@ pub fn is_suite_proc(p: &ProcEntry) -> bool {
 
 /// Returns suite processes whose executable was replaced/unlinked since start (`(deleted)`).
 pub fn find_deleted_exes(procs: &[ProcEntry]) -> Vec<ProcEntry> {
-    procs.iter().filter(|p| p.deleted_exe).cloned().collect()
+    procs
+        .iter()
+        .filter(|p| p.deleted_exe && !p.build_tree)
+        .cloned()
+        .collect()
 }
 
-/// Detects duplicate `<bin> bar` child trees across the suite.
+#[cfg(any(target_os = "linux", test))]
+fn in_target_dir(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "target")
+}
+
+/// The flags after `<app> bar`, each with its value, in one order: `--a 1 --b`
+/// and `--b --a=1` are the same lamp.
+fn bar_flags(args: &[String]) -> Vec<String> {
+    let mut flags: Vec<String> = Vec::new();
+    for arg in args.iter().skip(2) {
+        match flags.last_mut() {
+            Some(flag) if !arg.starts_with('-') && !flag.contains('=') => {
+                flag.push('=');
+                flag.push_str(arg);
+            }
+            _ => flags.push(arg.clone()),
+        }
+    }
+    flags.sort();
+    flags.dedup();
+    flags
+}
+
+/// Detects lamps running more than once. One app may show several lamps, such
+/// as `coupler bar` and `coupler bar --drives`, so its flags tell them apart.
 pub fn find_duplicate_bars(procs: &[ProcEntry]) -> Vec<DuplicateBar> {
-    let mut by_bin: BTreeMap<&'static str, Vec<ProcEntry>> = BTreeMap::new();
+    let mut by_lamp: BTreeMap<(&'static str, Vec<String>), Vec<ProcEntry>> = BTreeMap::new();
     for p in procs {
         let Some(name) = proc_program_name(p) else {
             continue;
         };
         let is_bar = p.args.get(1).is_some_and(|a| a == "bar");
-        if !is_bar {
+        if !is_bar || p.build_tree {
             continue;
         }
         if let Some(spec) = catalog::lamps().find(|s| s.binary == name) {
-            by_bin.entry(spec.id).or_default().push(p.clone());
+            by_lamp
+                .entry((spec.id, bar_flags(&p.args)))
+                .or_default()
+                .push(p.clone());
         }
     }
-    by_bin
+    by_lamp
         .into_iter()
-        .filter_map(|(id, list)| {
+        .filter_map(|((id, _), list)| {
             if list.len() > 1 {
                 let spec = catalog::find(id)?;
                 Some(DuplicateBar {
@@ -329,18 +364,107 @@ pub fn scan_proc_dir(proc_root: &Path, page_size: u64) -> ProcSnapshot {
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
             .map(|pages| pages * kib_per_page)
             .unwrap_or(0);
-        let deleted_exe = std::fs::read_link(dir.join("exe"))
-            .ok()
-            .is_some_and(|p| p.to_string_lossy().ends_with(" (deleted)"));
+        let build_tree = [
+            std::fs::read_link(dir.join("exe")).ok(),
+            args.first().map(PathBuf::from),
+        ]
+        .iter()
+        .flatten()
+        .any(|p| in_target_dir(p));
+        let deleted_exe = exe_replaced_in(&dir);
         snap.suite_procs.push(ProcEntry {
             pid,
             rss_kib,
             comm,
             args,
             deleted_exe,
+            build_tree,
         });
     }
     snap
+}
+
+/// Whether the program `pid` runs was replaced on disk since it started.
+pub fn exe_replaced(pid: u32) -> bool {
+    exe_replaced_in(&PathBuf::from(format!("/proc/{pid}")))
+}
+
+fn exe_replaced_in(dir: &Path) -> bool {
+    match std::fs::read_link(dir.join("exe")) {
+        Ok(p) => p.to_string_lossy().ends_with(" (deleted)"),
+        // A process that guards its memory (`lamproom-polkit`, `broker grantd`)
+        // hides its exe from us, so compare times instead.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            installed_since_start(dir).unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn installed_since_start(dir: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let cmdline = std::fs::read(dir.join("cmdline")).ok()?;
+    let exe = PathBuf::from(String::from_utf8_lossy(cmdline.split(|b| *b == 0).next()?).as_ref());
+    if !exe.is_absolute() {
+        return None;
+    }
+    let ticks = start_ticks_in(dir)?;
+    let boot: i64 = std::fs::read_to_string(dir.parent()?.join("stat"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    let per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1);
+    // Both clocks are rounded to a second.
+    Some(std::fs::metadata(exe).ok()?.ctime() > boot + ticks / per_sec + 1)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn installed_since_start(_dir: &Path) -> Option<bool> {
+    None
+}
+
+/// When `pid` started, in clock ticks since boot. A pid that is reused gets a
+/// later one.
+pub fn start_ticks(pid: u32) -> Option<i64> {
+    start_ticks_in(&PathBuf::from(format!("/proc/{pid}")))
+}
+
+fn start_ticks_in(dir: &Path) -> Option<i64> {
+    // Field 22; the fields after the name start at field 3.
+    let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+    let fields = stat.rsplit_once(')')?.1;
+    fields.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The user `pid` runs as. The owner of `/proc/<pid>` does not tell: it is root
+/// for a process that guards its memory.
+pub fn uid_of(pid: u32) -> Option<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The systemd unit (service or scope) whose control group holds `pid`.
+pub fn unit_of(pid: u32) -> Option<String> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    unit_in_cgroup(&raw)
+}
+
+fn unit_in_cgroup(raw: &str) -> Option<String> {
+    raw.lines()
+        .find_map(|l| l.strip_prefix("0::"))?
+        .rsplit('/')
+        .find(|s| s.ends_with(".service") || s.ends_with(".scope"))
+        .map(str::to_owned)
 }
 
 /// Queries systemd user units in one batched `systemctl --user show` invocation.
@@ -354,7 +478,7 @@ pub fn query_user_units(units: &[&str]) -> HashMap<String, UnitState> {
         .args([
             "--user",
             "show",
-            "--property=Id,ActiveState,SubState,UnitFileState,Slice,Result,ExecMainStatus",
+            "--property=Id,ActiveState,SubState,UnitFileState,Slice,Result,ExecMainStatus,MainPID",
             "--no-pager",
         ])
         .args(&unique)
@@ -441,6 +565,7 @@ pub fn parse_systemctl_show(output: &str, requested: &[&str]) -> HashMap<String,
             "Slice" if !val.is_empty() => st.slice = Some(val.to_owned()),
             "Result" if !val.is_empty() => st.result = Some(val.to_owned()),
             "ExecMainStatus" if !val.is_empty() => st.exec_main_status = val.parse().ok(),
+            "MainPID" => st.main_pid = val.parse().ok().filter(|p| *p != 0),
             _ => {}
         }
     }
@@ -563,6 +688,7 @@ mod tests {
                 .to_owned(),
             args: args.iter().map(|s| (*s).to_owned()).collect(),
             deleted_exe,
+            build_tree: args.first().is_some_and(|a| in_target_dir(Path::new(a))),
         }
     }
 
@@ -717,6 +843,30 @@ ExecMainStatus=0
         let stale = find_deleted_exes(&procs);
         assert_eq!(stale.len(), 1);
         assert_eq!(stale[0].pid, 20);
+    }
+
+    #[test]
+    fn two_lamps_of_one_app_are_not_duplicates() {
+        let coupler = "/usr/bin/coupler";
+        let mut procs = vec![
+            mk_proc(1, &[coupler, "bar"], false),
+            mk_proc(2, &[coupler, "bar", "--drives"], false),
+            mk_proc(3, &["/home/n/tablet/target/debug/tablet", "bar"], false),
+            mk_proc(4, &["/usr/bin/tablet", "bar"], false),
+        ];
+        assert!(find_duplicate_bars(&procs).is_empty());
+
+        procs.push(mk_proc(5, &[coupler, "bar", "--drives"], false));
+        let dups = find_duplicate_bars(&procs);
+        assert_eq!(dups.len(), 1);
+        let pids: Vec<u32> = dups[0].procs.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, [2, 5]);
+
+        let args = |a: &[&str]| mk_proc(0, a, false).args;
+        assert_eq!(
+            bar_flags(&args(&["x", "bar", "--on", "DP-2", "--short"])),
+            bar_flags(&args(&["x", "bar", "--short", "--on=DP-2"]))
+        );
     }
 
     #[test]
