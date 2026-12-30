@@ -1,15 +1,16 @@
-//! `org.freedesktop.impl.portal.Inhibit` forwarding `IDLE` holds through a
-//! single refcounted Layover `audition` socket connection (preserving manual
-//! `layover hold` timers) and `SUSPEND`/`LOGOUT` holds to `logind`.
+//! `org.freedesktop.impl.portal.Inhibit` forwarding each `IDLE` hold to
+//! Layover as an `inhibit` in the app's name, for as long as the app keeps it
+//! and across Layover's restarts, and `SUSPEND`/`LOGOUT` holds to `logind`.
 
 use crate::linux::{DONE, PORTAL_PATH, SessionObject, Vardict, caller, only_owner, opt_str, owned};
 use depot_core::portal::{ActiveInhibit, now_epoch_ms};
 use depot_core::text::clean;
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use zbus::{Connection, OwnedFd, OwnedObjectPath, Variant, interface, message::Header};
 
 const FLAG_LOGOUT: u32 = 1;
@@ -27,6 +28,7 @@ struct InhibitEntry {
     reason: String,
     started_epoch_ms: u64,
     _logind_fd: Option<OwnedFd>,
+    _layover: Option<LayoverHold>,
 }
 
 struct MonitorEntry {
@@ -38,8 +40,6 @@ struct MonitorEntry {
 struct InhibitState {
     holds: HashMap<String, InhibitEntry>,
     monitors: HashMap<String, MonitorEntry>,
-    idle_count: usize,
-    layover_conn: Option<UnixStream>,
     last_locked: bool,
 }
 
@@ -98,17 +98,7 @@ impl InhibitBackend {
     pub async fn release_handle(&self, conn: &Connection, handle: &str) -> bool {
         let removed = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = guard.holds.remove(handle) else {
-                return false;
-            };
-            if entry.flags & FLAG_IDLE != 0 && guard.idle_count > 0 {
-                guard.idle_count -= 1;
-                if guard.idle_count == 0 {
-                    guard.layover_conn.take();
-                }
-            }
-            drop(entry);
-            true
+            guard.holds.remove(handle).is_some()
         };
         if removed {
             let _ = conn
@@ -175,8 +165,6 @@ impl InhibitBackend {
     pub async fn release_all(&self) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.holds.clear();
-        guard.idle_count = 0;
-        guard.layover_conn.take();
         guard.monitors.clear();
     }
 
@@ -228,16 +216,93 @@ fn layover_socket_path() -> Option<PathBuf> {
         .map(|d| PathBuf::from(d).join("layover/daemon.sock"))
 }
 
-fn connect_layover_audition() -> Option<UnixStream> {
-    let path = layover_socket_path()?;
-    if !path.exists() {
-        return None;
+/// One app's hold on Layover's idle line, which lasts as long as this does.
+/// A thread keeps its connection: Layover drops every hold when it restarts,
+/// so it is asked again.
+struct LayoverHold {
+    link: Arc<Mutex<Link>>,
+    thread: Option<std::thread::Thread>,
+}
+
+#[derive(Default)]
+struct Link {
+    over: bool,
+    conn: Option<UnixStream>,
+}
+
+/// How long until Layover is looked for again when it isn't there.
+const LAYOVER_AGAIN: Duration = Duration::from_secs(5);
+
+impl LayoverHold {
+    fn start(app: &str) -> Self {
+        Self::on(layover_socket_path(), app, LAYOVER_AGAIN)
     }
-    let mut stream = UnixStream::connect(&path).ok()?;
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
-    stream.write_all(b"{\"cmd\":\"audition\"}\n").ok()?;
-    let _ = stream.flush();
-    Some(stream)
+
+    fn on(socket: Option<PathBuf>, app: &str, again: Duration) -> Self {
+        let link = Arc::new(Mutex::new(Link::default()));
+        let thread = socket.and_then(|socket| {
+            let (app, link) = (app.to_owned(), link.clone());
+            std::thread::Builder::new()
+                .name("layover-hold".into())
+                .spawn(move || {
+                    while !lock(&link).over {
+                        let _ = hold_once(&socket, &app, &link);
+                        lock(&link).conn = None;
+                        // `drop` wakes this thread.
+                        if !lock(&link).over {
+                            std::thread::park_timeout(again);
+                        }
+                    }
+                })
+                .ok()
+                .map(|t| t.thread().clone())
+        });
+        Self { link, thread }
+    }
+}
+
+impl Drop for LayoverHold {
+    fn drop(&mut self) {
+        let mut link = lock(&self.link);
+        link.over = true;
+        // Layover ends the hold as this closes, and the thread's read ends.
+        if let Some(c) = link.conn.take() {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+        drop(link);
+        if let Some(t) = &self.thread {
+            t.unpark();
+        }
+    }
+}
+
+fn lock(link: &Mutex<Link>) -> std::sync::MutexGuard<'_, Link> {
+    link.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ask Layover for the hold and wait until it or the hold is gone. One older
+/// than 0.9 knows no `inhibit`: there Audition's hold stands in.
+fn hold_once(socket: &Path, app: &str, link: &Mutex<Link>) -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    {
+        let mut link = lock(link);
+        if link.over {
+            return Ok(());
+        }
+        link.conn = Some(stream.try_clone()?);
+    }
+    let ask = serde_json::json!({ "cmd": "inhibit", "app": app });
+    stream.write_all(format!("{ask}\n").as_bytes())?;
+    let mut lines = BufReader::new(stream.try_clone()?).lines();
+    while let Some(line) = lines.next().transpose()? {
+        let refused = serde_json::from_str::<serde_json::Value>(&line)
+            .is_ok_and(|v| v.get("error").is_some());
+        if refused {
+            stream.write_all(b"{\"cmd\":\"audition\"}\n")?;
+        }
+    }
+    Ok(())
 }
 
 async fn acquire_logind_inhibit(flags: u32, app_id: &str, reason: &str) -> Option<OwnedFd> {
@@ -331,12 +396,7 @@ impl InhibitBackend {
             if guard.holds.len() >= MAX_INHIBITS || guard.holds.contains_key(&handle_str) {
                 false
             } else {
-                if flags & FLAG_IDLE != 0 {
-                    guard.idle_count += 1;
-                    if guard.idle_count == 1 && guard.layover_conn.is_none() {
-                        guard.layover_conn = connect_layover_audition();
-                    }
-                }
+                let layover = (flags & FLAG_IDLE != 0).then(|| LayoverHold::start(&clean_app));
                 guard.holds.insert(
                     handle_str.clone(),
                     InhibitEntry {
@@ -347,6 +407,7 @@ impl InhibitBackend {
                         reason,
                         started_epoch_ms: now_epoch_ms(),
                         _logind_fd: logind_fd,
+                        _layover: layover,
                     },
                 );
                 true
@@ -366,15 +427,7 @@ impl InhibitBackend {
             Ok(None)
         ) {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = guard.holds.remove(&handle_str)
-                && entry.flags & FLAG_IDLE != 0
-                && guard.idle_count > 0
-            {
-                guard.idle_count -= 1;
-                if guard.idle_count == 0 {
-                    guard.layover_conn.take();
-                }
-            }
+            guard.holds.remove(&handle_str);
             return;
         }
         self.notify_change();
@@ -444,5 +497,39 @@ impl InhibitBackend {
     #[zbus(property, name = "version")]
     async fn version(&self) -> u32 {
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn asked(c: &UnixStream) -> String {
+        let mut line = String::new();
+        BufReader::new(c.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        line
+    }
+
+    #[test]
+    fn a_hold_outlives_layovers_restart_and_ends_with_the_app() {
+        let sock = std::env::temp_dir().join(format!("depot-hold-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let layover = UnixListener::bind(&sock).unwrap();
+        let hold = LayoverHold::on(Some(sock.clone()), "mpv", Duration::from_millis(10));
+        let (mut c, _) = layover.accept().unwrap();
+        assert_eq!(asked(&c), "{\"app\":\"mpv\",\"cmd\":\"inhibit\"}\n");
+        c.write_all(b"{\"text\":\"\"}\n").unwrap();
+        // It restarts, as an older one that knows no `inhibit`.
+        drop(c);
+        let (mut c, _) = layover.accept().unwrap();
+        assert!(asked(&c).contains("inhibit"));
+        c.write_all(b"{\"error\":\"not a request\"}\n").unwrap();
+        assert_eq!(asked(&c), "{\"cmd\":\"audition\"}\n");
+        drop(hold);
+        assert_eq!(asked(&c), "", "the connection is closed");
+        let _ = std::fs::remove_file(&sock);
     }
 }
