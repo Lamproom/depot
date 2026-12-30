@@ -624,6 +624,9 @@ pub struct ReloadReport {
     pub restarted: Vec<ReloadAction>,
     pub deferred: Vec<ReloadAction>,
     pub failed: Vec<ReloadAction>,
+    /// Drawer sockets removed because nothing answered on them.
+    #[serde(default)]
+    pub swept_sockets: usize,
     pub dry_run: bool,
 }
 
