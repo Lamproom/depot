@@ -506,10 +506,13 @@ fn layover_lock_active() -> bool {
     let Ok(raw) = std::fs::read_to_string(rt.join("layover/lock.pid")) else {
         return false;
     };
-    let Ok(pid) = raw.trim().parse::<u32>() else {
-        return false;
-    };
-    PathBuf::from(format!("/proc/{pid}")).exists()
+    lock_holder(&raw).is_some_and(|pid| PathBuf::from(format!("/proc/{pid}")).exists())
+}
+
+/// The pid in Layover's lock file. Once the compositor has locked, a second
+/// line says `locked`.
+fn lock_holder(text: &str) -> Option<u32> {
+    text.lines().next()?.trim().parse().ok()
 }
 
 fn polkit_exe_deleted() -> bool {
@@ -543,6 +546,13 @@ fn named_exe_deleted(target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_session_is_seen_in_layovers_lock_file() {
+        assert_eq!(lock_holder("4242\nlocked\n"), Some(4242));
+        assert_eq!(lock_holder("4242"), Some(4242));
+        assert_eq!(lock_holder(""), None);
+    }
 
     #[test]
     fn collects_stale_bar_app_ids_and_gates_gantry_restart() {
