@@ -28,21 +28,31 @@ Meta-CLI and Workbench control lamp for the [Lamproom](https://github.com/Lampro
 - `lamproom input show|init|set|apply|conflicts`: manages XKB keyboard layout/options, repeat delay and rate, NumLock, per-device pointer/touchpad libinput settings, focus-follows-mouse policy, and inline compositor config conflict detection.
 - `lamproom doctor [--json] [--fast] [--mime] [--app <id>]`: runs shared checks once (compositor, bar host, deleted binaries after upgrades, duplicate `<app> bar` streams, `~/.local/bin` shadowing `/usr/bin`, theme sync, stale drawer sockets, failed user units, Polkit agent, display/input drop-in validation, and default apps) and fans out per-app `doctor` checks in parallel. `--mime` runs only the detailed MIME/defaults audit.
 - `lamproom status [--json]`: reports active theme, Gantry status, resident drawers, daemons, systemd unit states, duplicate bar streams, and total RSS.
-- `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, and updates Daypress.
+- `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, updates Daypress, and carries the theme to KDE, Qt and GTK apps (see [Other apps](#other-apps)).
 - `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps (including compositor `include` snippets and optional `lamproom-display.service`).
 - `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every compact drawer at once.
 - `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims the screen behind it.
 - `lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>`: delegates to `lamproom-session` (Linux) for orchestrated Wayland startup, slice/env hygiene, crash recovery, guarded teardown, rolling live reload of upgraded binaries, and boot timeline reporting.
 
+## Other apps
+
+`lamproom theme`, the theme drawer and `lamproom-session` write the active theme for apps that do not read the suite's own files. Only the keys below change; everything else in these files stays as it was. Running KDE and Qt apps pick a new theme up when they next start.
+
+- **KDE apps** (Okular, Kdenlive): `~/.config/kdeglobals` and the `Lamproom` color scheme in `~/.local/share/color-schemes/`. No Plasma package is needed for the colors.
+- **Qt6 through `qt6ct`**: `~/.config/qt6ct/qt6ct.conf` and `colors/lamproom.conf`, when `qt6ct` is installed or has a config folder. Qt reads them only with `QT_QPA_PLATFORMTHEME=qt6ct` in the session environment (for example under `[env]` in `~/.config/lamproom/session.toml`), and outside Plasma that is also what gives KDE apps the font.
+- **GTK3 and GTK4**: theme, dark preference, cursor and font in `gtk-3.0/settings.ini` and `gtk-4.0/settings.ini`, plus `color-scheme`, `gtk-theme` and `cursor-theme` in `gsettings`.
+
+`gtk_theme_dark`, `gtk_theme_light`, `font_name` and `monospace_font_name` in `~/.config/lamproom/portal.toml` override the defaults (`Nordic`, `Adwaita`, `PragmataPro 11`, `PragmataPro Mono 11`).
+
 ## Session manager (`lamproom-session`)
 
 `lamproom-session` (Linux, zero GTK) orchestrates the full Wayland session lifecycle from `/usr/share/wayland-sessions/lamproom.desktop` or `tty1` login:
 
-- **Stage 0:** single-session lock, crash-loop guard, hardware GPU detection (NVIDIA env vars only when the proprietary driver is active), curated environment allowlist, theme/GTK pre-sync, and stale drawer socket sweep.
+- **Stage 0:** single-session lock, crash-loop guard, hardware GPU detection (NVIDIA env vars only when the proprietary driver is active), curated environment allowlist, one cursor for every app (`XCURSOR_THEME=Adwaita`, `XCURSOR_SIZE=24` unless already set), theme pre-sync for KDE, Qt and GTK apps, and stale drawer socket sweep.
 - **Stage 1:** compositor launch (`niri`, `sway`, or `hyprland`) inside `session.slice` with output-settle wait.
 - **Stage 2:** ordered shell daemon startup inside `session-lamproom.slice` (under `session.slice`), waiting on daemon sockets before starting `gantry.service` and applying Daypress wallpaper via `daypress.service` (or `lamproom-awww.service` when configured for `awww`).
 - **Stage 3:** declarative workspace apps from `~/.config/lamproom/session.toml` launched directly into `app.slice` transient scopes after the bar and wallpaper are painted.
-- **Teardown & reload:** `preflight`/`stop` checks active Switchyard jobs, Logbook recordings (`--flush`), Roundhouse upgrades (blocking logout, reboot, and poweroff during an active update), and Coupler flushing removable drives (`flushing_drives > 0`, blocking logout, reboot, poweroff, and suspend), revokes Signal Box grants across clean/crash/safe exits, closes GUI windows cleanly, and stops session targets. `reload --upgraded` rolling-restarts stale binaries (including stray out-of-unit daemons and `gantry.service` when lamp `bar` children are stale) without interrupting active recordings or grants.
+- **Teardown & reload:** `preflight`/`stop` checks active Switchyard jobs, Logbook recordings (`--flush`), Roundhouse upgrades (blocking logout, reboot, and poweroff during an active update), and Coupler flushing removable drives (`flushing_drives > 0`, blocking logout, reboot, poweroff, and suspend), revokes Signal Box grants across clean/crash/safe exits, closes GUI windows cleanly, and stops session targets. `reload --upgraded` restarts each unit whose own daemon was replaced on disk, stops stray stale daemons and drawers, restarts `gantry.service` when one of its lamps is stale, and removes drawer sockets nobody answers. It works in any session with a systemd user manager, not only one `lamproom-session` started, and counts a unit as restarted only once it runs again. Logbook waits while it records (or cannot say whether it does), Layover waits while the screen is locked, and Signal Box's grants are left alone.
 - **Setup:** `lamproom-session setup --apply` installs slice, profile-skip condition, and ordering drop-ins under `~/.config/systemd/user/` (for shell daemons, `gantry.service`, `points.service`, and `daypress.service`) and seeds `~/.config/lamproom/session.toml` if absent. `switchyard.service` stays on `graphical-session.target` until Switchyard reads the user systemd environment per task.
 
 ## Config
