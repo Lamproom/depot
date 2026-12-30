@@ -21,30 +21,6 @@
   color: @ba_dim;
 }
 
-window.drawer switch {
-  background: @ba_well;
-  border: 1px solid @ba_idle;
-  border-radius: 999px;
-  min-width: 30px;
-  min-height: 16px;
-}
-window.drawer switch > slider {
-  background: @ba_idle;
-  border-color: @ba_idle;
-  box-shadow: none;
-  min-width: 12px;
-  min-height: 12px;
-  margin: 1px;
-}
-window.drawer switch:checked {
-  background: @ba_accent;
-  border-color: @ba_accent;
-}
-window.drawer switch:checked > slider {
-  background: @ba_ink;
-  border-color: @ba_ink;
-}
-
 /* Theme tab: relocated half-moon flip chip */
 .panel button.flip-chip {
   background: alpha(@ba_well, 0.9);

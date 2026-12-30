@@ -244,6 +244,7 @@ impl Board {
     ) -> Rc<Self> {
         let header = Header::new("LAMPROOM");
         header.lamp.set_visible(false);
+        header.set_lens(false);
         header.set_sub("Workbench");
 
         let icon_tone = Rc::new(Cell::new(Status::Frost));
