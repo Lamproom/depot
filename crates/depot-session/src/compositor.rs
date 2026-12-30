@@ -1,4 +1,4 @@
-//! Compositor-agnostic adapters for `niri`, `sway`, and `hyprland`.
+//! Compositor-agnostic adapters for `niri`, `sway`, `hyprland`, and `roadbed`.
 
 use crate::env;
 use crate::util;
@@ -15,6 +15,7 @@ pub enum CompositorKind {
     Niri,
     Sway,
     Hyprland,
+    Roadbed,
 }
 
 impl CompositorKind {
@@ -23,7 +24,10 @@ impl CompositorKind {
             "niri" => Ok(Self::Niri),
             "sway" => Ok(Self::Sway),
             "hyprland" => Ok(Self::Hyprland),
-            other => bail!("unsupported compositor '{other}' (expected niri, sway, or hyprland)"),
+            "roadbed" => Ok(Self::Roadbed),
+            other => bail!(
+                "unsupported compositor '{other}' (expected niri, sway, hyprland, or roadbed)"
+            ),
         }
     }
 
@@ -32,6 +36,7 @@ impl CompositorKind {
             Self::Niri => "niri",
             Self::Sway => "sway",
             Self::Hyprland => "hyprland",
+            Self::Roadbed => "roadbed",
         }
     }
 
@@ -43,6 +48,22 @@ impl CompositorKind {
 /// Validates compositor config before launch (returns `Some(error_text)` on failure).
 pub fn validate_config(kind: CompositorKind, config_override: Option<&Path>) -> Option<String> {
     match kind {
+        CompositorKind::Roadbed => {
+            if depot_core::proc::find_in_path("roadbed").is_none() {
+                return Some("roadbed binary not found on PATH".into());
+            }
+            let mut args = vec!["validate"];
+            let cfg_s = config_override.map(|p| p.to_string_lossy().into_owned());
+            if let Some(ref c) = cfg_s {
+                args.push("-c");
+                args.push(c.as_str());
+            }
+            match util::run_cmd_timeout("roadbed", &args, Duration::from_secs(5)) {
+                Ok((0, _)) => None,
+                Ok((rc, out)) => Some(format!("roadbed validate exited {rc}:\n{}", out.trim())),
+                Err(e) => Some(e),
+            }
+        }
         CompositorKind::Niri => {
             if depot_core::proc::find_in_path("niri").is_none() {
                 return Some("niri binary not found on PATH".into());
@@ -132,6 +153,21 @@ binds {{
     Ok(path)
 }
 
+/// Resolves the compositor binary to launch for a session profile.
+///
+/// Keeps `profiles.safe` strictly pinned to stock `niri` even when the
+/// configured primary compositor is Roadbed.
+pub fn effective_compositor_for_profile(
+    kind: CompositorKind,
+    profile_name: &str,
+) -> CompositorKind {
+    if profile_name == "safe" && kind == CompositorKind::Roadbed {
+        CompositorKind::Niri
+    } else {
+        kind
+    }
+}
+
 /// Execs or supervises the compositor inside `lamproom-compositor@<kind>.service`.
 pub fn exec_compositor(kind_str: &str, profile_arg: Option<&str>) -> Result<i32> {
     let kind = CompositorKind::parse(kind_str)?;
@@ -143,7 +179,9 @@ pub fn exec_compositor(kind_str: &str, profile_arg: Option<&str>) -> Result<i32>
     let profile = cfg.profile(&profile_name);
     let env_map = env::current_env_map();
 
-    let override_path = if profile_name == "safe" && kind == CompositorKind::Niri {
+    let effective_kind = effective_compositor_for_profile(kind, &profile_name);
+
+    let override_path = if profile_name == "safe" && effective_kind == CompositorKind::Niri {
         Some(write_safe_niri_config(
             depot_core::session::last_crash_log_path().as_deref(),
         )?)
@@ -154,7 +192,16 @@ pub fn exec_compositor(kind_str: &str, profile_arg: Option<&str>) -> Result<i32>
             .map(|p| PathBuf::from(depot_core::session::expand_value(p, &env_map)))
     };
 
-    match kind {
+    match effective_kind {
+        CompositorKind::Roadbed => {
+            let mut cmd = Command::new("roadbed");
+            cmd.arg("--session");
+            if let Some(ref p) = override_path {
+                cmd.arg("-c").arg(p);
+            }
+            let err = cmd.exec();
+            bail!("failed to exec roadbed: {err}");
+        }
         CompositorKind::Niri => {
             // `niri --session` handles Wayland socket creation, xwayland-satellite,
             // D-Bus portal wiring, and native sd_notify(READY=1).
@@ -273,7 +320,7 @@ fn discover_compositor_env(
                 return None;
             }
         }
-        CompositorKind::Niri => {}
+        CompositorKind::Niri | CompositorKind::Roadbed => {}
     }
     Some(out)
 }
@@ -376,5 +423,21 @@ mod tests {
             unsafe { std::env::set_var("XDG_RUNTIME_DIR", p) };
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roadbed_parses_and_safe_profile_pins_to_niri() {
+        let kind = CompositorKind::parse("roadbed").unwrap();
+        assert_eq!(kind, CompositorKind::Roadbed);
+        assert_eq!(kind.as_str(), "roadbed");
+        assert_eq!(kind.unit_name(), "lamproom-compositor@roadbed.service");
+        assert_eq!(
+            effective_compositor_for_profile(CompositorKind::Roadbed, "safe"),
+            CompositorKind::Niri
+        );
+        assert_eq!(
+            effective_compositor_for_profile(CompositorKind::Roadbed, "desk"),
+            CompositorKind::Roadbed
+        );
     }
 }

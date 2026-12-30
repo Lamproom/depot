@@ -455,7 +455,10 @@ impl HardwareConfig {
             return inp.clone();
         }
         if let Some(b) = backend
-            && b.kind() == crate::backend::BackendKind::Niri
+            && matches!(
+                b.kind(),
+                crate::backend::BackendKind::Niri | crate::backend::BackendKind::Lamproom
+            )
             && let Some(main_cfg) = b.main_config_path().filter(|p| p.exists())
         {
             return crate::niri::import_input_from_config(&main_cfg);

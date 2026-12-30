@@ -97,7 +97,9 @@ fn run_init(args: &[String]) -> Result<i32> {
     let write = args.iter().any(|a| a == "--write");
     let backend = detect_backend()?;
     let imported = match (backend.kind(), backend.main_config_path()) {
-        (BackendKind::Niri, Some(path)) => niri::import_input_from_config(&path),
+        (BackendKind::Niri | BackendKind::Lamproom, Some(path)) => {
+            niri::import_input_from_config(&path)
+        }
         _ => HardwareConfig::load().input_or_default(),
     };
     let rendered = backend.compile_input(&imported);

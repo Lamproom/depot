@@ -11,6 +11,7 @@ pub mod input_probe;
 pub mod model;
 pub mod niri;
 pub mod profile;
+pub mod roadbed;
 pub mod status;
 pub mod sway;
 pub mod watch;

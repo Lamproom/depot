@@ -117,12 +117,15 @@ pub fn active_conflicts(
 /// Selects the backend for the currently running Wayland compositor.
 pub fn detect_backend() -> Result<Box<dyn CompositorBackend>> {
     match Compositor::current() {
+        Some(Compositor::Roadbed) => Ok(Box::new(crate::roadbed::RoadbedBackend)),
         Some(Compositor::Niri) => Ok(Box::new(crate::niri::NiriBackend)),
         Some(Compositor::Sway) => Ok(Box::new(crate::sway::SwayBackend)),
         Some(Compositor::Hyprland) => bail!(
             "Hyprland display/input editing is not yet implemented in depot-hw; only read-only queries exist"
         ),
-        None => bail!("no supported Wayland compositor IPC found (checked NIRI_SOCKET, SWAYSOCK)"),
+        None => bail!(
+            "no supported Wayland compositor IPC found (checked ROADBED_SOCKET, NIRI_SOCKET, SWAYSOCK)"
+        ),
     }
 }
 

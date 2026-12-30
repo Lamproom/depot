@@ -36,7 +36,7 @@ pub fn start_cli(args: &[String]) -> Result<i32> {
             "--no-recovery" => no_recovery = true,
             "-h" | "--help" => {
                 println!(
-                    "usage: lamproom-session start [--profile <desk|game|safe|name>] [--compositor <niri|sway|hyprland>] [--no-recovery]"
+                    "usage: lamproom-session start [--profile <desk|game|safe|name>] [--compositor <niri|sway|hyprland|roadbed>] [--no-recovery]"
                 );
                 return Ok(0);
             }
@@ -322,10 +322,16 @@ enum SessionExit {
 /// Runs a minimal compositor directly in the foreground without starting
 /// `graphical-session.target` or any Stage 2/3 daemons, for break-glass recovery.
 fn run_safe_mode(cfg: &SessionConfig, kind: CompositorKind) -> Result<i32> {
-    eprintln!("lamproom-session: starting safe mode ({})", kind.as_str());
+    let label = if kind == CompositorKind::Roadbed {
+        "niri fallback from roadbed"
+    } else {
+        kind.as_str()
+    };
+    eprintln!("lamproom-session: starting safe mode ({label})");
     let crash_log = session::last_crash_log_path();
     let status = match kind {
-        CompositorKind::Niri => {
+        CompositorKind::Niri | CompositorKind::Roadbed => {
+            // Safe recovery always uses stock niri regardless of primary compositor.
             let safe_cfg = compositor::write_safe_niri_config(crash_log.as_deref())?;
             Command::new("niri").arg("-c").arg(safe_cfg).status()?
         }
