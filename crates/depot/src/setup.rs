@@ -55,18 +55,15 @@ pub fn run(args: &[String]) -> Result<i32> {
                 (true, false) => "enabled, inactive",
                 (false, false) => "disabled, inactive",
             };
-            if apply && spec.auto_enable_service && !(enabled && active) {
+            let wanted = spec.auto_enable_service && !(enabled && active) && uses_service(spec.id);
+            if apply && wanted {
                 changed = true;
                 match enable_and_start(unit) {
                     Ok(()) => println!("enabled  {:<12} {unit}", spec.id),
                     Err(e) => println!("fail     {:<12} {unit}: {e}", spec.id),
                 }
             } else {
-                let tag = if spec.auto_enable_service && !(enabled && active) {
-                    "pending "
-                } else {
-                    "ok      "
-                };
+                let tag = if wanted { "pending " } else { "ok      " };
                 println!("{tag} {:<12} {unit} ({state})", spec.id);
             }
         }
@@ -126,6 +123,24 @@ pub fn run(args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
+/// Whether `id` needs its service as configured: Daypress has no use for its
+/// wallpaper daemon when a command of the user's draws the wallpaper.
+fn uses_service(id: &str) -> bool {
+    if id != "daypress" {
+        return true;
+    }
+    let status = std::process::Command::new("daypress")
+        .args(["status", "--json"])
+        .output();
+    status.map_or(true, |out| !draws_by_command(&out.stdout))
+}
+
+/// `daypress status --json` before 0.9 is an error without JSON: not by command.
+fn draws_by_command(status: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(status)
+        .is_ok_and(|v| v["wallpaper"]["backend"] == "command")
+}
+
 #[cfg(target_os = "linux")]
 fn enable_and_start(unit: &str) -> Result<()> {
     let status = Command::new("systemctl")
@@ -151,3 +166,14 @@ fn reload_user_daemon() {
 
 #[cfg(not(target_os = "linux"))]
 fn reload_user_daemon() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_wallpaper_command_needs_no_daemon() {
+        use super::draws_by_command;
+        assert!(draws_by_command(br#"{"wallpaper":{"backend":"command"}}"#));
+        assert!(!draws_by_command(br#"{"wallpaper":{"backend":"builtin"}}"#));
+        assert!(!draws_by_command(b"error: unknown option"));
+    }
+}

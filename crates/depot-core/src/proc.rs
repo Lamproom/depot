@@ -521,12 +521,15 @@ pub fn detect_daypress_theme_in(
     use bar_anchor::palette::ThemeId;
     if let Ok(raw) = std::fs::read_to_string(state_base.join("daypress/state.json"))
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let Some(id) = v
-            .get("theme_override")
-            .and_then(|x| x.as_str())
-            .and_then(ThemeId::parse)
+        && let Some(name) = v.get("theme_override").and_then(|x| x.as_str())
     {
-        return Some(id);
+        // "lamproom" follows the suite, so it is never a theme of its own.
+        if name == "lamproom" {
+            return None;
+        }
+        if let Some(id) = ThemeId::parse(name) {
+            return Some(id);
+        }
     }
     if let Ok(raw) = std::fs::read_to_string(cfg_base.join("daypress/config.toml")) {
         for line in raw.lines() {
@@ -744,6 +747,15 @@ ExecMainStatus=0
         assert_eq!(
             detect_daypress_theme_in(&dir.join("state"), &dir.join("cfg")),
             Some(bar_anchor::palette::ThemeId::Paper)
+        );
+        std::fs::write(
+            dir.join("state/daypress/state.json"),
+            r#"{"theme_override":"lamproom"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_daypress_theme_in(&dir.join("state"), &dir.join("cfg")),
+            None
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

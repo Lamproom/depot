@@ -690,7 +690,8 @@ pub fn stage2_wait() -> Result<i32> {
         let Some(unit) = spec.service else {
             continue;
         };
-        if !should_start_service(&profile, unit) {
+        // The wallpaper has its own step below, which knows the backend.
+        if unit == "daypress.service" || !should_start_service(&profile, unit) {
             continue;
         }
         if util::unit_is_enabled(unit) {
