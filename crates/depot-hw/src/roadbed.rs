@@ -80,15 +80,49 @@ impl CompositorBackend for RoadbedBackend {
     }
 
     fn validate_displays(&self, rules: &[OutputRule]) -> Result<()> {
-        NiriBackend.validate_displays(rules)
+        if !crate::profile::has_enabled_output(rules) {
+            bail!("refusing to persist a display config with zero enabled outputs");
+        }
+        let kdl = crate::niri::compile_displays_kdl(rules);
+        crate::niri::validate_candidate_dropin_with(
+            &kdl,
+            crate::niri::DISPLAYS_FILE,
+            self.main_config_path().as_deref(),
+            "roadbed",
+        )
     }
 
     fn validate_and_write_displays(&self, rules: &[OutputRule]) -> Result<PathBuf> {
-        NiriBackend.validate_and_write_displays(rules)
+        if !crate::profile::has_enabled_output(rules) {
+            bail!("refusing to persist a display config with zero enabled outputs");
+        }
+        let path = self
+            .displays_dropin_path()
+            .ok_or_else(|| anyhow::anyhow!("cannot determine roadbed displays drop-in path"))?;
+        let kdl = crate::niri::compile_displays_kdl(rules);
+        crate::niri::validate_candidate_dropin_with(
+            &kdl,
+            crate::niri::DISPLAYS_FILE,
+            self.main_config_path().as_deref(),
+            "roadbed",
+        )?;
+        crate::model::write_atomic_preserving_symlink(&path, kdl.as_bytes())?;
+        Ok(path)
     }
 
     fn validate_and_write_input(&self, cfg: &InputConfig) -> Result<PathBuf> {
-        NiriBackend.validate_and_write_input(cfg)
+        let path = self
+            .input_dropin_path()
+            .ok_or_else(|| anyhow::anyhow!("cannot determine roadbed input drop-in path"))?;
+        let kdl = crate::niri::compile_input_kdl(cfg);
+        crate::niri::validate_candidate_dropin_with(
+            &kdl,
+            crate::niri::INPUT_FILE,
+            self.main_config_path().as_deref(),
+            "roadbed",
+        )?;
+        crate::model::write_atomic_preserving_symlink(&path, kdl.as_bytes())?;
+        Ok(path)
     }
 
     fn validate_current(&self) -> Result<()> {

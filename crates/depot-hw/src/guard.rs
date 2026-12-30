@@ -260,6 +260,7 @@ fn spawn_commit_guard(token: &str, timeout_secs: u64) -> Result<()> {
     let mut sd = Command::new("systemd-run");
     sd.args(["--user", "--collect", "--quiet", &format!("--unit={unit}")]);
     for var in [
+        "ROADBED_SOCKET",
         "NIRI_SOCKET",
         "SWAYSOCK",
         "WAYLAND_DISPLAY",

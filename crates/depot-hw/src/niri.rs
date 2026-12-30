@@ -826,13 +826,22 @@ fn validate_candidate_dropin_named(
     dropin_name: &str,
     main_config: Option<&Path>,
 ) -> Result<()> {
-    if !niri_cli_available() {
+    validate_candidate_dropin_with(kdl, dropin_name, main_config, "niri")
+}
+
+pub(crate) fn validate_candidate_dropin_with(
+    kdl: &str,
+    dropin_name: &str,
+    main_config: Option<&Path>,
+    validator_bin: &str,
+) -> Result<()> {
+    if !cli_available(validator_bin) {
         return Ok(());
     }
     static VALIDATE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = VALIDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "depot-niri-validate-{}-{}-{seq}",
+        "depot-{validator_bin}-validate-{}-{}-{seq}",
         std::process::id(),
         crate::model::now_epoch_ms()
     ));
@@ -840,7 +849,7 @@ fn validate_candidate_dropin_named(
     let dropin_path = dir.join(dropin_name);
     std::fs::write(&dropin_path, kdl.as_bytes())?;
 
-    let standalone_res = run_niri_validate(&dropin_path);
+    let standalone_res = run_validator(validator_bin, &dropin_path);
     if let Err(e) = standalone_res {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(e);
@@ -855,7 +864,7 @@ fn validate_candidate_dropin_named(
                 if let Err(e) = std::fs::write(&staged_main, staged_text.as_bytes()) {
                     Err(e.into())
                 } else {
-                    run_niri_validate(&staged_main)
+                    run_validator(validator_bin, &staged_main)
                 }
             }
             Err(_) => Ok(()),
@@ -909,19 +918,23 @@ fn rewrite_managed_include(
     out
 }
 
-fn niri_cli_available() -> bool {
-    Command::new("niri")
+fn cli_available(bin: &str) -> bool {
+    Command::new(bin)
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())
 }
 
 pub fn run_niri_validate(path: &Path) -> Result<()> {
-    let output = Command::new("niri")
+    run_validator("niri", path)
+}
+
+fn run_validator(bin: &str, path: &Path) -> Result<()> {
+    let output = Command::new(bin)
         .args(["validate", "-c"])
         .arg(path)
         .output()
-        .context("running `niri validate`")?;
+        .with_context(|| format!("running `{bin} validate`"))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -932,7 +945,7 @@ pub fn run_niri_validate(path: &Path) -> Result<()> {
         } else {
             stdout.trim()
         };
-        bail!("niri validate failed: {msg}");
+        bail!("{bin} validate failed: {msg}");
     }
 }
 
