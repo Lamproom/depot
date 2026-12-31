@@ -576,6 +576,7 @@ impl Board {
     }
 
     fn hide(self: &Rc<Self>, why: Close) {
+        self.theme_tab.flush_pending();
         self.drawer.close(why);
     }
 

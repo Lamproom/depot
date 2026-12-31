@@ -2,7 +2,7 @@
 //! wallpaper sync toggle, and suite drawer UI scale / scrim controls.
 
 use crate::prefs::ThemePrefs;
-use bar_anchor::config::{Config, Scale, ScrimMode};
+use bar_anchor::config::{Config, MAX_SCRIM_DARKNESS, Scale, ScrimMode};
 use bar_anchor::palette::{self, ThemeId};
 use bar_anchor::widgets::label;
 use gtk::glib;
@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const DAYPRESS_DEBOUNCE: Duration = Duration::from_millis(300);
+const SCRIM_THROTTLE: Duration = Duration::from_millis(60);
 
 fn dot(class: &str) -> gtk::Box {
     let d = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -54,20 +55,28 @@ pub struct ThemeTab {
     wp_switch: gtk::Switch,
     cards: Vec<(ThemeId, gtk::Button)>,
     scale_btns: Vec<(Scale, gtk::Button)>,
-    scrim_btns: Vec<(ScrimMode, gtk::Button)>,
+    scrim_switch: gtk::Switch,
+    scrim_revealer: gtk::Revealer,
+    darkness_val: gtk::Label,
+    darkness_scale: gtk::Scale,
+    blur_val: gtk::Label,
+    blur_scale: gtk::Scale,
     monitor_link: gtk::Button,
     prefs: RefCell<ThemePrefs>,
     cfg: RefCell<Config>,
-    syncing_switch: Cell<bool>,
+    syncing_controls: Cell<bool>,
     shooting: Cell<bool>,
     daypress_timer: RefCell<Option<glib::SourceId>>,
     daypress_pending: Rc<Cell<bool>>,
+    scrim_timer: RefCell<Option<glib::SourceId>>,
+    scrim_blur_dirty: Cell<bool>,
     on_state_changed: Rc<dyn Fn()>,
 }
 
 impl Drop for ThemeTab {
     fn drop(&mut self) {
         self.cancel_daypress();
+        self.cancel_scrim_timer();
     }
 }
 
@@ -185,15 +194,58 @@ impl ThemeTab {
             scale_btns.push((scale, btn));
         }
 
-        let (scrim_row, scrim_lbl, scrim_group) = seg_row("Scrim");
-        scrim_lbl.set_tooltip_text(Some("Backdrop scrim intensity behind drawers (key: b)"));
-        let mut scrim_btns = Vec::with_capacity(ScrimMode::ALL.len());
-        for mode in ScrimMode::ALL {
-            let btn = seg_button(mode.label());
-            btn.set_tooltip_text(Some(&format!("Backdrop scrim: {}", mode.label())));
-            scrim_group.append(&btn);
-            scrim_btns.push((mode, btn));
-        }
+        let scrim_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        scrim_row.add_css_class("seg-row");
+        let scrim_lbl = label("Scrim", &["seg-label"]);
+        scrim_lbl.set_hexpand(true);
+        scrim_lbl.set_halign(gtk::Align::Start);
+        scrim_lbl.set_valign(gtk::Align::Center);
+        scrim_lbl.set_tooltip_text(Some("Backdrop scrim behind drawers (key: b)"));
+        let scrim_switch = gtk::Switch::new();
+        scrim_switch.set_focus_on_click(false);
+        scrim_switch.set_valign(gtk::Align::Center);
+        scrim_switch.set_tooltip_text(Some("Toggle backdrop scrim behind drawers (key: b)"));
+        scrim_row.append(&scrim_lbl);
+        scrim_row.append(&scrim_switch);
+
+        let scrim_sliders = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        scrim_sliders.add_css_class("scrim-sliders");
+
+        let darkness_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let darkness_lbl = label("Darkness", &["field-label"]);
+        darkness_lbl.set_hexpand(true);
+        darkness_lbl.set_halign(gtk::Align::Start);
+        let darkness_val = label("48%", &["field-val", "num"]);
+        darkness_hdr.append(&darkness_lbl);
+        darkness_hdr.append(&darkness_val);
+        let darkness_scale = gtk::Scale::with_range(
+            gtk::Orientation::Horizontal,
+            0.0,
+            MAX_SCRIM_DARKNESS * 100.0,
+            1.0,
+        );
+        darkness_scale.set_draw_value(false);
+        darkness_scale.set_focus_on_click(false);
+        scrim_sliders.append(&darkness_hdr);
+        scrim_sliders.append(&darkness_scale);
+
+        let blur_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let blur_lbl = label("Blur", &["field-label"]);
+        blur_lbl.set_hexpand(true);
+        blur_lbl.set_halign(gtk::Align::Start);
+        let blur_val = label("50%", &["field-val", "num"]);
+        blur_hdr.append(&blur_lbl);
+        blur_hdr.append(&blur_val);
+        let blur_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        blur_scale.set_draw_value(false);
+        blur_scale.set_focus_on_click(false);
+        scrim_sliders.append(&blur_hdr);
+        scrim_sliders.append(&blur_scale);
+
+        let scrim_revealer = gtk::Revealer::new();
+        scrim_revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        scrim_revealer.set_transition_duration(if shot { 0 } else { 140 });
+        scrim_revealer.set_child(Some(&scrim_sliders));
 
         let monitor_link = gtk::Button::with_label("Monitor scale is on Displays tab ->");
         monitor_link.add_css_class("xlink-btn");
@@ -206,6 +258,7 @@ impl ThemeTab {
         root.append(&drawer_sec);
         root.append(&scale_row);
         root.append(&scrim_row);
+        root.append(&scrim_revealer);
         root.append(&monitor_link);
 
         let this = Rc::new(Self {
@@ -214,14 +267,21 @@ impl ThemeTab {
             wp_switch,
             cards,
             scale_btns,
-            scrim_btns,
+            scrim_switch,
+            scrim_revealer,
+            darkness_val,
+            darkness_scale,
+            blur_val,
+            blur_scale,
             monitor_link,
             prefs: RefCell::new(prefs),
             cfg: RefCell::new(cfg),
-            syncing_switch: Cell::new(false),
+            syncing_controls: Cell::new(false),
             shooting: Cell::new(shot),
             daypress_timer: RefCell::new(None),
             daypress_pending: Rc::new(Cell::new(false)),
+            scrim_timer: RefCell::new(None),
+            scrim_blur_dirty: Cell::new(false),
             on_state_changed: Rc::new(on_state_changed),
         });
         this.connect(on_open_displays);
@@ -254,19 +314,41 @@ impl ThemeTab {
                 }
             });
         }
-        for (mode, btn) in &self.scrim_btns {
-            let mode = *mode;
-            let w = Rc::downgrade(self);
-            btn.connect_clicked(move |_| {
-                if let Some(t) = w.upgrade() {
-                    t.apply_scrim(mode);
-                }
-            });
-        }
+        let w = Rc::downgrade(self);
+        self.scrim_switch.connect_state_set(move |_, active| {
+            if let Some(t) = w.upgrade()
+                && !t.syncing_controls.get()
+            {
+                t.apply_scrim_enabled(active);
+            }
+            glib::Propagation::Proceed
+        });
+        let w = Rc::downgrade(self);
+        self.darkness_scale.connect_value_changed(move |scale| {
+            if let Some(t) = w.upgrade()
+                && !t.syncing_controls.get()
+            {
+                let pct = scale.value().round().clamp(0.0, MAX_SCRIM_DARKNESS * 100.0);
+                t.darkness_val.set_text(&format!("{pct:.0}%"));
+                t.cfg.borrow_mut().scrim_darkness = Some(pct / 100.0);
+                t.schedule_scrim_flush(false);
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.blur_scale.connect_value_changed(move |scale| {
+            if let Some(t) = w.upgrade()
+                && !t.syncing_controls.get()
+            {
+                let pct = scale.value().round().clamp(0.0, 100.0);
+                t.blur_val.set_text(&format!("{pct:.0}%"));
+                t.cfg.borrow_mut().scrim_blur = Some(pct / 100.0);
+                t.schedule_scrim_flush(true);
+            }
+        });
         let w = Rc::downgrade(self);
         self.wp_switch.connect_state_set(move |_, active| {
             if let Some(t) = w.upgrade()
-                && !t.syncing_switch.get()
+                && !t.syncing_controls.get()
             {
                 let mut prefs = t.prefs.borrow_mut();
                 prefs.wallpaper_sync = active;
@@ -301,8 +383,8 @@ impl ThemeTab {
                 true
             }
             'b' => {
-                let next = self.cfg.borrow().scrim.next();
-                self.apply_scrim(next);
+                let next = !self.cfg.borrow().scrim_enabled();
+                self.apply_scrim_enabled(next);
                 true
             }
             'd' => {
@@ -330,21 +412,66 @@ impl ThemeTab {
         self.apply_config(cfg);
     }
 
-    fn apply_scrim(self: &Rc<Self>, mode: ScrimMode) {
+    fn apply_scrim_enabled(self: &Rc<Self>, enabled: bool) {
+        self.cancel_scrim_timer();
+        self.scrim_blur_dirty.set(false);
         let mut cfg = self.cfg.borrow().clone();
-        cfg.scrim = mode;
-        if self.apply_config(cfg)
+        cfg.scrim = if enabled {
+            ScrimMode::Strong
+        } else {
+            ScrimMode::Off
+        };
+        if self.apply_config(cfg.clone())
             && !self.shooting.get()
             && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none()
         {
-            if let Err(e) = depot_hw::niri::write_scrim_dropin(mode) {
-                eprintln!("lamproom-board: write scrim drop-in failed: {e:#}");
+            write_and_reload_scrim(&cfg);
+        }
+    }
+
+    fn cancel_scrim_timer(&self) {
+        if let Some(src) = self.scrim_timer.borrow_mut().take() {
+            src.remove();
+        }
+    }
+
+    fn schedule_scrim_flush(self: &Rc<Self>, blur_dirty: bool) {
+        self.scrim_blur_dirty
+            .set(self.scrim_blur_dirty.get() || blur_dirty);
+        if self.scrim_timer.borrow().is_some() {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        let src = glib::timeout_add_local_once(SCRIM_THROTTLE, move || {
+            if let Some(t) = w.upgrade() {
+                t.scrim_timer.borrow_mut().take();
+                t.flush_scrim_changes();
             }
-            std::thread::spawn(|| {
-                if let Err(e) = depot_hw::niri::reload_scrim_compositor() {
-                    eprintln!("lamproom-board: reload compositor failed: {e:#}");
-                }
-            });
+        });
+        *self.scrim_timer.borrow_mut() = Some(src);
+    }
+
+    fn flush_scrim_changes(&self) {
+        let blur_dirty = self.scrim_blur_dirty.replace(false);
+        let cfg = self.cfg.borrow().clone();
+        if self.shooting.get() {
+            return;
+        }
+        if let Err(e) = cfg.apply() {
+            eprintln!("lamproom-board: apply drawer config failed: {e:#}");
+            return;
+        }
+        if blur_dirty && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none() {
+            write_and_reload_scrim(&cfg);
+        }
+    }
+
+    pub fn flush_pending(&self) {
+        if self.scrim_timer.borrow_mut().take().is_some_and(|s| {
+            s.remove();
+            true
+        }) {
+            self.flush_scrim_changes();
         }
     }
 
@@ -426,9 +553,19 @@ impl ThemeTab {
     }
 
     fn render_state(&self, active: ThemeId, wp: bool, cfg: &Config) {
-        self.syncing_switch.set(true);
+        let enabled = cfg.scrim_enabled();
+        let darkness_pct = (cfg.effective_scrim_darkness(active.is_light()) * 100.0).round();
+        let blur_pct = (cfg.effective_scrim_blur() * 100.0).round();
+
+        self.syncing_controls.set(true);
         self.wp_switch.set_active(wp);
-        self.syncing_switch.set(false);
+        self.scrim_switch.set_active(enabled);
+        self.darkness_scale.set_value(darkness_pct);
+        self.darkness_val.set_text(&format!("{darkness_pct:.0}%"));
+        self.blur_scale.set_value(blur_pct);
+        self.blur_val.set_text(&format!("{blur_pct:.0}%"));
+        self.syncing_controls.set(false);
+        self.scrim_revealer.set_reveal_child(enabled);
 
         for (id, btn) in &self.cards {
             if *id == active {
@@ -444,14 +581,18 @@ impl ThemeTab {
                 btn.remove_css_class("active");
             }
         }
-        for (scrim, btn) in &self.scrim_btns {
-            if *scrim == cfg.scrim {
-                btn.add_css_class("active");
-            } else {
-                btn.remove_css_class("active");
-            }
-        }
     }
+}
+
+fn write_and_reload_scrim(cfg: &Config) {
+    if let Err(e) = depot_hw::niri::write_scrim_dropin(cfg) {
+        eprintln!("lamproom-board: write scrim drop-in failed: {e:#}");
+    }
+    std::thread::spawn(|| {
+        if let Err(e) = depot_hw::niri::reload_scrim_compositor() {
+            eprintln!("lamproom-board: reload compositor failed: {e:#}");
+        }
+    });
 }
 
 fn spawn_daypress_theme(id: ThemeId) {

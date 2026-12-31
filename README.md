@@ -31,7 +31,7 @@ Meta-CLI and Workbench control lamp for the [Lamproom](https://github.com/Lampro
 - `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, updates Daypress, and carries the theme to KDE, Qt and GTK apps (see [Other apps](#other-apps)).
 - `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps (including compositor `include` snippets and optional `lamproom-display.service`).
 - `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every compact drawer at once.
-- `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims and blurs the screen behind it.
+- `lamproom scrim [on|off|toggle|subtle|strong|next] [--darkness <0..80|0%..80%|0.0..0.8>] [--blur <0..100|0%..100%|0.0..1.0>] [--json]`: prints or sets the backdrop scrim toggle, darkness tint, and blur strength behind open drawers.
 - `lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>`: delegates to `lamproom-session` (Linux) for orchestrated Wayland startup, slice/env hygiene, crash recovery, guarded teardown, rolling live reload of upgraded binaries, and boot timeline reporting.
 
 ## Other apps
@@ -62,7 +62,9 @@ Every drawer in the suite reads `~/.config/bar-anchor/config.toml` (`BAR_ANCHOR_
 ```toml
 scale = "default"       # "default" (1.0), "comfort" (1.15), "large" (1.25) or a number from 0.8 to 1.6
 auto_width = true       # widen drawers with the scale (drawers wider than 700 px keep their width)
-scrim = "strong"        # how much an open drawer dims the screen behind it: "off", "subtle" or "strong"
+scrim = "strong"        # backdrop scrim state: "off", "subtle" or "strong" (kept compatible with older drawers)
+# scrim_darkness = 0.35 # optional custom tint opacity, 0.0 to 0.80 (omit for preset darkness)
+# scrim_blur = 0.65     # optional blur strength, 0.0 to 1.0 (0 disables blur, default 0.50)
 panel_alpha = 1.0       # drawer opacity, from 0.5 to 1.0
 # idle_exit_secs = 600  # seconds a hidden drawer waits before exiting (omit for each app's default, 0 disables)
 ```

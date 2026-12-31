@@ -118,8 +118,8 @@ pub fn presync_theme(cursor: Option<&str>) -> String {
     if !json_ok || !css_ok {
         let _ = palette::write_active(active);
     }
-    let scrim = bar_anchor::config::Config::load().scrim;
-    let _ = depot_hw::niri::write_scrim_dropin(scrim);
+    let cfg = bar_anchor::config::Config::load();
+    let _ = depot_hw::niri::write_scrim_dropin(&cfg);
     let synced = toolkits::sync_active(cursor);
     format!("{}, toolkits {synced}", active.as_str())
 }

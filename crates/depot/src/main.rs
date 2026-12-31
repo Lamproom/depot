@@ -84,8 +84,8 @@ fn print_help() {
                                tokyo-night, rose-pine, kanagawa, paper, latte)\n  \
            lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]\n                      \
                                Print or set suite drawer font/layout scale and auto-width\n  \
-           lamproom scrim [<off|subtle|strong|next>] [--json]\n                      \
-                               Print or set suite drawer backdrop scrim intensity\n  \
+           lamproom scrim [on|off|toggle|subtle|strong|next] [--darkness <0..80%|0..0.8>] [--blur <0..100%|0..1>] [--json]\n                      \
+                               Print or set suite drawer scrim toggle, darkness, and blur\n  \
            lamproom setup [--apply] [--app <id>]\n                      \
                                Inspect or enable suite user services and print manual steps\n  \
            lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>\n                      \

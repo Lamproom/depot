@@ -125,6 +125,13 @@
   font-weight: bold;
 }
 
+.scrim-sliders {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.72);
+  border-radius: 9px;
+  padding: 7px 10px;
+}
+
 /* Action buttons */
 .panel button.btn-primary {
   background: @ba_accent;
