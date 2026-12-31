@@ -215,7 +215,7 @@ impl ThemeTab {
         let darkness_lbl = label("Darkness", &["field-label"]);
         darkness_lbl.set_hexpand(true);
         darkness_lbl.set_halign(gtk::Align::Start);
-        let darkness_val = label("48%", &["field-val", "num"]);
+        let darkness_val = label("20%", &["field-val", "num"]);
         darkness_hdr.append(&darkness_lbl);
         darkness_hdr.append(&darkness_val);
         let darkness_scale = gtk::Scale::with_range(
@@ -233,7 +233,7 @@ impl ThemeTab {
         let blur_lbl = label("Blur", &["field-label"]);
         blur_lbl.set_hexpand(true);
         blur_lbl.set_halign(gtk::Align::Start);
-        let blur_val = label("50%", &["field-val", "num"]);
+        let blur_val = label("8%", &["field-val", "num"]);
         blur_hdr.append(&blur_lbl);
         blur_hdr.append(&blur_val);
         let blur_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);

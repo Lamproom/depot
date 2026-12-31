@@ -63,8 +63,8 @@ Every drawer in the suite reads `~/.config/bar-anchor/config.toml` (`BAR_ANCHOR_
 scale = "default"       # "default" (1.0), "comfort" (1.15), "large" (1.25) or a number from 0.8 to 1.6
 auto_width = true       # widen drawers with the scale (drawers wider than 700 px keep their width)
 scrim = "strong"        # backdrop scrim state: "off", "subtle" or "strong" (kept compatible with older drawers)
-# scrim_darkness = 0.35 # optional custom tint opacity, 0.0 to 0.80 (omit for preset darkness)
-# scrim_blur = 0.65     # optional blur strength, 0.0 to 1.0 (0 disables blur, default 0.50)
+# scrim_darkness = 0.35 # optional custom tint opacity, 0.0 to 0.80 (default 0.20 dark / 0.14 light)
+# scrim_blur = 0.65     # optional blur strength, 0.0 to 1.0 (0 disables blur, default 0.08)
 panel_alpha = 1.0       # drawer opacity, from 0.5 to 1.0
 # idle_exit_secs = 600  # seconds a hidden drawer waits before exiting (omit for each app's default, 0 disables)
 ```
