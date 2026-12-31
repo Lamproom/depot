@@ -3,4 +3,4 @@ Name=Lamproom (Game Mode)
 Comment=Minimal low-overhead Lamproom Wayland session
 Exec=/usr/bin/lamproom-session start --profile game
 Type=Application
-DesktopNames=niri
+DesktopNames=roadbed;niri

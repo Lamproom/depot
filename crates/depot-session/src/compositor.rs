@@ -154,18 +154,11 @@ binds {{
 }
 
 /// Resolves the compositor binary to launch for a session profile.
-///
-/// Keeps `profiles.safe` strictly pinned to stock `niri` even when the
-/// configured primary compositor is Roadbed.
 pub fn effective_compositor_for_profile(
     kind: CompositorKind,
-    profile_name: &str,
+    _profile_name: &str,
 ) -> CompositorKind {
-    if profile_name == "safe" && kind == CompositorKind::Roadbed {
-        CompositorKind::Niri
-    } else {
-        kind
-    }
+    kind
 }
 
 /// Execs or supervises the compositor inside `lamproom-compositor@<kind>.service`.
@@ -181,7 +174,11 @@ pub fn exec_compositor(kind_str: &str, profile_arg: Option<&str>) -> Result<i32>
 
     let effective_kind = effective_compositor_for_profile(kind, &profile_name);
 
-    let override_path = if profile_name == "safe" && effective_kind == CompositorKind::Niri {
+    let override_path = if profile_name == "safe"
+        && matches!(
+            effective_kind,
+            CompositorKind::Niri | CompositorKind::Roadbed
+        ) {
         Some(write_safe_niri_config(
             depot_core::session::last_crash_log_path().as_deref(),
         )?)
@@ -404,13 +401,20 @@ mod tests {
         assert!(kdl.contains("focus-workspace 1;"));
         assert!(kdl.contains("focus-workspace 2;"));
         assert!(!kdl.contains("focus-workspace \"1\""));
-        if depot_core::proc::find_in_path("niri").is_some() {
-            let status = Command::new("niri")
+        let validator = if depot_core::proc::find_in_path("roadbed").is_some() {
+            Some("roadbed")
+        } else if depot_core::proc::find_in_path("niri").is_some() {
+            Some("niri")
+        } else {
+            None
+        };
+        if let Some(bin) = validator {
+            let status = Command::new(bin)
                 .args(["validate", "-c"])
                 .arg(&kdl_path)
                 .status()
                 .unwrap();
-            assert!(status.success(), "generated safe KDL failed niri validate");
+            assert!(status.success(), "generated safe KDL failed {bin} validate");
         }
         let out = Command::new("sh")
             .args(["-c", "cat -- \"$1\"", "sh"])
@@ -426,14 +430,14 @@ mod tests {
     }
 
     #[test]
-    fn roadbed_parses_and_safe_profile_pins_to_niri() {
+    fn roadbed_parses_and_safe_profile_uses_roadbed() {
         let kind = CompositorKind::parse("roadbed").unwrap();
         assert_eq!(kind, CompositorKind::Roadbed);
         assert_eq!(kind.as_str(), "roadbed");
         assert_eq!(kind.unit_name(), "lamproom-compositor@roadbed.service");
         assert_eq!(
             effective_compositor_for_profile(CompositorKind::Roadbed, "safe"),
-            CompositorKind::Niri
+            CompositorKind::Roadbed
         );
         assert_eq!(
             effective_compositor_for_profile(CompositorKind::Roadbed, "desk"),

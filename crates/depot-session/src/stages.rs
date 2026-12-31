@@ -322,18 +322,26 @@ enum SessionExit {
 /// Runs a minimal compositor directly in the foreground without starting
 /// `graphical-session.target` or any Stage 2/3 daemons, for break-glass recovery.
 fn run_safe_mode(cfg: &SessionConfig, kind: CompositorKind) -> Result<i32> {
-    let label = if kind == CompositorKind::Roadbed {
-        "niri fallback from roadbed"
-    } else {
-        kind.as_str()
-    };
-    eprintln!("lamproom-session: starting safe mode ({label})");
+    eprintln!("lamproom-session: starting safe mode ({})", kind.as_str());
     let crash_log = session::last_crash_log_path();
     let status = match kind {
-        CompositorKind::Niri | CompositorKind::Roadbed => {
-            // Safe recovery always uses stock niri regardless of primary compositor.
+        CompositorKind::Roadbed => {
             let safe_cfg = compositor::write_safe_niri_config(crash_log.as_deref())?;
-            Command::new("niri").arg("-c").arg(safe_cfg).status()?
+            let bin = if depot_core::proc::find_in_path("roadbed").is_some() {
+                "roadbed"
+            } else {
+                "niri"
+            };
+            Command::new(bin).arg("-c").arg(safe_cfg).status()?
+        }
+        CompositorKind::Niri => {
+            let safe_cfg = compositor::write_safe_niri_config(crash_log.as_deref())?;
+            let bin = if depot_core::proc::find_in_path("niri").is_some() {
+                "niri"
+            } else {
+                "roadbed"
+            };
+            Command::new(bin).arg("-c").arg(safe_cfg).status()?
         }
         CompositorKind::Sway => Command::new("sway").status()?,
         CompositorKind::Hyprland => {

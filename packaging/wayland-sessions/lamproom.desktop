@@ -3,4 +3,4 @@ Name=Lamproom
 Comment=Lamproom orchestrated Wayland session
 Exec=/usr/bin/lamproom-session start
 Type=Application
-DesktopNames=niri
+DesktopNames=roadbed;niri
