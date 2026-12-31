@@ -19,6 +19,7 @@ use depot_core::portal::{
     is_safe_id, now_epoch_ms,
 };
 use depot_core::text::clean;
+use depot_hw::backend::CompositorBackend;
 use depot_hw::niri::{self, ExistingBind, ManagedShortcutBind};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -81,10 +82,34 @@ pub struct ShortcutsSnapshot {
     pub sessions: Vec<ActiveShortcutSession>,
 }
 
+fn is_roadbed_session_for(
+    roadbed_socket_env: Option<&std::ffi::OsStr>,
+    kind: Option<bar_anchor::Compositor>,
+) -> bool {
+    roadbed_socket_env.is_some_and(|v| !v.is_empty())
+        || kind == Some(bar_anchor::Compositor::Roadbed)
+}
+
+fn is_roadbed_session() -> bool {
+    let env_sock = std::env::var_os("ROADBED_SOCKET");
+    if env_sock.as_deref().is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    is_roadbed_session_for(env_sock.as_deref(), bar_anchor::compositor_kind())
+}
+
+fn active_main_config_path() -> Option<PathBuf> {
+    if is_roadbed_session() {
+        depot_hw::roadbed::RoadbedBackend.main_config_path()
+    } else {
+        depot_hw::niri::NiriBackend.main_config_path()
+    }
+}
+
 impl GlobalShortcutsBackend {
     pub fn new() -> Self {
         let grants = PortalGrants::load();
-        let include_present = niri::main_config_path()
+        let include_present = active_main_config_path()
             .filter(|p| p.exists())
             .is_some_and(|p| niri::has_shortcuts_include(&p));
         Self {
@@ -119,7 +144,7 @@ impl GlobalShortcutsBackend {
 
     pub fn snapshot(&self) -> ShortcutsSnapshot {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let include_present = niri::main_config_path()
+        let include_present = active_main_config_path()
             .filter(|p| p.exists())
             .is_some_and(|p| niri::has_shortcuts_include(&p));
         let sessions: Vec<ActiveShortcutSession> = guard
@@ -157,18 +182,27 @@ impl GlobalShortcutsBackend {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             collect_managed_binds_locked(&guard)
         };
-        let include_present = niri::main_config_path()
+        let roadbed = is_roadbed_session();
+        let main_cfg = if roadbed {
+            depot_hw::roadbed::RoadbedBackend.main_config_path()
+        } else {
+            depot_hw::niri::NiriBackend.main_config_path()
+        };
+        let validator = if roadbed { "roadbed" } else { "niri" };
+        let include_present = main_cfg
+            .as_deref()
             .filter(|p| p.exists())
-            .is_some_and(|p| niri::has_shortcuts_include(&p));
-        let res = niri::validate_and_write_shortcuts(&binds).and_then(|_| {
-            // Only ask Niri to reload when a real compositor socket is present.
-            if std::env::var_os("NIRI_SOCKET").is_some_and(|v| !v.is_empty()) {
-                let backend = depot_hw::niri::NiriBackend;
-                use depot_hw::backend::CompositorBackend;
-                backend.reload_config()?;
-            }
-            Ok(())
-        });
+            .is_some_and(niri::has_shortcuts_include);
+        let res = niri::validate_and_write_shortcuts_with(&binds, main_cfg.as_deref(), validator)
+            .and_then(|_| {
+                if roadbed {
+                    depot_hw::roadbed::RoadbedBackend.reload_config()?;
+                } else if std::env::var_os("NIRI_SOCKET").is_some_and(|v| !v.is_empty()) {
+                    // Only ask Niri to reload when a real compositor socket is present.
+                    depot_hw::niri::NiriBackend.reload_config()?;
+                }
+                Ok(())
+            });
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.include_present = include_present;
@@ -718,7 +752,7 @@ fn classify_conflict(
 }
 
 fn load_protected_binds() -> Vec<ExistingBind> {
-    niri::main_config_path()
+    active_main_config_path()
         .filter(|p| p.exists())
         .map(|p| niri::parse_binds_file(&p))
         .unwrap_or_default()
@@ -1291,5 +1325,36 @@ impl GlobalShortcutsBackend {
             }
             Err(_) => (FAILED, Vardict::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn detects_roadbed_session_from_env_or_compositor_kind() {
+        assert!(is_roadbed_session_for(
+            Some(OsStr::new("/run/user/1000/roadbed.wayland-1.1.sock")),
+            None
+        ));
+        assert!(is_roadbed_session_for(
+            Some(OsStr::new("/run/user/1000/roadbed.wayland-1.1.sock")),
+            Some(bar_anchor::Compositor::Niri)
+        ));
+        assert!(is_roadbed_session_for(
+            None,
+            Some(bar_anchor::Compositor::Roadbed)
+        ));
+        assert!(is_roadbed_session_for(
+            Some(OsStr::new("")),
+            Some(bar_anchor::Compositor::Roadbed)
+        ));
+        assert!(!is_roadbed_session_for(
+            Some(OsStr::new("")),
+            Some(bar_anchor::Compositor::Niri)
+        ));
+        assert!(!is_roadbed_session_for(None, None));
     }
 }

@@ -49,11 +49,16 @@ impl CompositorBackend for RoadbedBackend {
     }
 
     fn query_outputs(&self) -> Result<Vec<OutputInfo>> {
-        NiriBackend.query_outputs()
+        crate::niri::query_outputs_with("roadbed", bar_anchor::roadbed::query)
     }
 
     fn apply_outputs_transient(&self, rules: &[OutputRule]) -> Result<()> {
-        NiriBackend.apply_outputs_transient(rules)
+        crate::niri::apply_outputs_transient_with(
+            rules,
+            "roadbed",
+            || self.query_outputs(),
+            bar_anchor::roadbed::request,
+        )
     }
 
     fn compile_displays(&self, rules: &[OutputRule]) -> String {
@@ -133,11 +138,12 @@ impl CompositorBackend for RoadbedBackend {
     }
 
     fn apply_input_live(&self, cfg: &InputConfig) -> Result<()> {
-        NiriBackend.apply_input_live(cfg)
+        let _ = self.validate_and_write_input(cfg)?;
+        self.reload_config()
     }
 
     fn reload_config(&self) -> Result<()> {
-        NiriBackend.reload_config()
+        crate::niri::reload_config_with("roadbed", bar_anchor::roadbed::request)
     }
 
     fn detect_conflicts(&self) -> Vec<ConfigConflict> {

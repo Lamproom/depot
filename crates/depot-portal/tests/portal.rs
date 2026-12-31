@@ -116,6 +116,7 @@ fn portal_command(dir: &Path, address: &str) -> Command {
         .env("DEPOT_PORTAL_SKIP_GSETTINGS", "1")
         .env("DEPOT_PORTAL_NO_LOGIND", "1")
         .env_remove("NIRI_SOCKET")
+        .env_remove("ROADBED_SOCKET")
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
     cmd

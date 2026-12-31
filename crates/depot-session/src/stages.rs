@@ -686,6 +686,7 @@ pub fn stage2_wait() -> Result<i32> {
             Err(e) => e,
         }),
     });
+    mode::notify_roadbed_profile(&profile_name);
 
     // Wave 2.1: Core shell daemons (parallel start, then wait for sockets/active).
     let mut wave1: Vec<(&str, Option<String>)> = Vec::new();

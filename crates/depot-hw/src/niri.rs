@@ -81,53 +81,16 @@ impl CompositorBackend for NiriBackend {
     }
 
     fn query_outputs(&self) -> Result<Vec<OutputInfo>> {
-        bar_anchor::outputs().map_err(|e| anyhow!("{e}"))
+        query_outputs_with("niri", bar_anchor::niri::query)
     }
 
     fn apply_outputs_transient(&self, rules: &[OutputRule]) -> Result<()> {
-        if !has_enabled_output(rules) {
-            bail!("refusing to disable every output; at least one monitor must stay enabled");
-        }
-        let live = self.query_outputs()?;
-        let mut errors = Vec::new();
-        for rule in rules {
-            let Some(name) = rule.connector.as_deref() else {
-                errors.push(format!(
-                    "rule '{}' has no resolved connector name",
-                    rule.display_id()
-                ));
-                continue;
-            };
-            let live_out = live.iter().find(|o| o.name == name);
-            let vrr_supported = live_out.is_some_and(|o| o.vrr_supported);
-            if rule.vrr != VrrMode::Off && !vrr_supported {
-                errors.push(format!("{name}: VRR is not supported by this output"));
-            }
-            // Always send VRR on capable outputs so reverting from idle
-            // OnDemand (which reports vrr_enabled=false) back to Off takes effect.
-            let send_vrr = vrr_supported;
-            for action in output_ipc_actions_for(rule, send_vrr) {
-                let req = serde_json::json!({
-                    "Output": {
-                        "output": name,
-                        "action": action,
-                    }
-                });
-                match bar_anchor::niri::request(&req) {
-                    Ok(reply) => {
-                        if let Err(e) = parse_output_reply(&reply, name) {
-                            errors.push(e.to_string());
-                        }
-                    }
-                    Err(e) => errors.push(format!("{name}: {e:#}")),
-                }
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            bail!("niri output IPC failed: {}", errors.join("; "))
-        }
+        apply_outputs_transient_with(
+            rules,
+            "niri",
+            || self.query_outputs(),
+            bar_anchor::niri::request,
+        )
     }
 
     fn compile_displays(&self, rules: &[OutputRule]) -> String {
@@ -192,9 +155,7 @@ impl CompositorBackend for NiriBackend {
     }
 
     fn reload_config(&self) -> Result<()> {
-        let req = serde_json::json!({ "Action": { "LoadConfigFile": {} } });
-        let reply = bar_anchor::niri::request(&req).context("niri LoadConfigFile")?;
-        bar_anchor::niri::parse_action_reply(&reply).map_err(|e| anyhow!("{e}"))
+        reload_config_with("niri", bar_anchor::niri::request)
     }
 
     fn detect_conflicts(&self) -> Vec<ConfigConflict> {
@@ -248,9 +209,208 @@ fn niri_version() -> Option<String> {
     Some(format!("Niri {short}"))
 }
 
-fn parse_output_reply(reply: &str, name: &str) -> Result<()> {
+fn one() -> f64 {
+    1.0
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct NiriModeRaw {
+    width: u32,
+    height: u32,
+    refresh_rate: u32,
+    #[serde(default)]
+    is_preferred: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct NiriLogicalFull {
+    #[serde(default)]
+    x: i32,
+    #[serde(default)]
+    y: i32,
+    #[serde(default = "one")]
+    scale: f64,
+    #[serde(default)]
+    transform: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct NiriOutputFull {
+    name: String,
+    #[serde(default)]
+    make: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    physical_size: Option<[u32; 2]>,
+    #[serde(default)]
+    modes: Vec<NiriModeRaw>,
+    #[serde(default)]
+    current_mode: Option<usize>,
+    #[serde(default)]
+    vrr_supported: bool,
+    #[serde(default)]
+    vrr_enabled: bool,
+    #[serde(default)]
+    logical: Option<NiriLogicalFull>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct NiriWorkspaceFocus {
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    is_focused: bool,
+}
+
+fn parse_ok_field<T: serde::de::DeserializeOwned>(raw: &str, key: &str, label: &str) -> Result<T> {
     let v: serde_json::Value =
-        serde_json::from_str(reply).with_context(|| format!("parsing niri reply for {name}"))?;
+        serde_json::from_str(raw).with_context(|| format!("parsing {label} {key} reply"))?;
+    if let Some(err) = v.get("Err") {
+        let msg = err
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| err.to_string());
+        bail!("{label} {key}: {msg}");
+    }
+    let field = v
+        .get("Ok")
+        .and_then(|ok| ok.get(key))
+        .ok_or_else(|| anyhow!("unexpected {label} {key} reply: {}", raw.trim()))?;
+    Ok(serde_json::from_value(field.clone())?)
+}
+
+pub(crate) fn query_outputs_with(
+    label: &str,
+    mut query: impl FnMut(&str) -> Result<String>,
+) -> Result<Vec<OutputInfo>> {
+    let outputs_json = query("Outputs")?;
+    let workspaces_json = query("Workspaces").unwrap_or_default();
+    let outs: BTreeMap<String, NiriOutputFull> = parse_ok_field(&outputs_json, "Outputs", label)?;
+    let ws: Vec<NiriWorkspaceFocus> =
+        parse_ok_field(&workspaces_json, "Workspaces", label).unwrap_or_default();
+    let mut out: Vec<OutputInfo> = outs
+        .into_values()
+        .map(|o| {
+            let modes: Vec<OutputMode> = o
+                .modes
+                .iter()
+                .enumerate()
+                .map(|(i, m)| OutputMode {
+                    width: m.width,
+                    height: m.height,
+                    refresh_mhz: m.refresh_rate,
+                    preferred: m.is_preferred,
+                    current: o.current_mode == Some(i),
+                })
+                .collect();
+            let cur_mode = o.current_mode.and_then(|i| o.modes.get(i));
+            let enabled = o.logical.is_some() && cur_mode.is_some();
+            let (x, y, scale, transform) = match o.logical {
+                Some(l) => (
+                    l.x,
+                    l.y,
+                    if l.scale > 0.0 { l.scale } else { 1.0 },
+                    l.transform
+                        .as_deref()
+                        .map_or(OutputTransform::Normal, OutputTransform::parse),
+                ),
+                None => (0, 0, 1.0, OutputTransform::Normal),
+            };
+            let (width, height) = cur_mode.map_or((0, 0), |m| (m.width, m.height));
+            let focused = ws
+                .iter()
+                .any(|w| w.output.as_deref() == Some(o.name.as_str()) && w.is_focused);
+            let physical_mm = o.physical_size.filter(|&[w, h]| w > 0 && h > 0);
+            OutputInfo {
+                name: o.name,
+                make: o.make,
+                model: o.model,
+                serial: o.serial.filter(|s| !s.trim().is_empty()),
+                physical_mm,
+                enabled,
+                focused,
+                x,
+                y,
+                width,
+                height,
+                scale,
+                transform,
+                vrr_supported: o.vrr_supported,
+                vrr_enabled: o.vrr_enabled,
+                modes,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+pub(crate) fn apply_outputs_transient_with(
+    rules: &[OutputRule],
+    label: &str,
+    query_live: impl FnOnce() -> Result<Vec<OutputInfo>>,
+    mut send: impl FnMut(&serde_json::Value) -> Result<String>,
+) -> Result<()> {
+    if !has_enabled_output(rules) {
+        bail!("refusing to disable every output; at least one monitor must stay enabled");
+    }
+    let live = query_live()?;
+    let mut errors = Vec::new();
+    for rule in rules {
+        let Some(name) = rule.connector.as_deref() else {
+            errors.push(format!(
+                "rule '{}' has no resolved connector name",
+                rule.display_id()
+            ));
+            continue;
+        };
+        let live_out = live.iter().find(|o| o.name == name);
+        let vrr_supported = live_out.is_some_and(|o| o.vrr_supported);
+        if rule.vrr != VrrMode::Off && !vrr_supported {
+            errors.push(format!("{name}: VRR is not supported by this output"));
+        }
+        // Always send VRR on capable outputs so reverting from idle
+        // OnDemand (which reports vrr_enabled=false) back to Off takes effect.
+        let send_vrr = vrr_supported;
+        for action in output_ipc_actions_for(rule, send_vrr) {
+            let req = serde_json::json!({
+                "Output": {
+                    "output": name,
+                    "action": action,
+                }
+            });
+            match send(&req) {
+                Ok(reply) => {
+                    if let Err(e) = parse_output_reply(&reply, name, label) {
+                        errors.push(e.to_string());
+                    }
+                }
+                Err(e) => errors.push(format!("{name}: {e:#}")),
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("{label} output IPC failed: {}", errors.join("; "))
+    }
+}
+
+pub(crate) fn reload_config_with(
+    label: &str,
+    send: impl FnOnce(&serde_json::Value) -> Result<String>,
+) -> Result<()> {
+    let req = serde_json::json!({ "Action": { "LoadConfigFile": {} } });
+    let reply = send(&req).with_context(|| format!("{label} LoadConfigFile"))?;
+    bar_anchor::niri::parse_action_reply(&reply).map_err(|e| anyhow!("{e}"))
+}
+
+fn parse_output_reply(reply: &str, name: &str, label: &str) -> Result<()> {
+    let v: serde_json::Value =
+        serde_json::from_str(reply).with_context(|| format!("parsing {label} reply for {name}"))?;
     if let Some(err) = v.get("Err") {
         bail!("{name}: {err}");
     }
@@ -796,13 +956,21 @@ pub fn validate_candidate_shortcuts(kdl: &str, main_config: Option<&Path>) -> Re
     validate_candidate_dropin_named(kdl, SHORTCUTS_FILE, main_config)
 }
 
-pub fn validate_and_write_shortcuts(binds: &[ManagedShortcutBind]) -> Result<PathBuf> {
+pub fn validate_and_write_shortcuts_with(
+    binds: &[ManagedShortcutBind],
+    main_config: Option<&Path>,
+    validator_bin: &str,
+) -> Result<PathBuf> {
     let path = shortcuts_dropin_path()
-        .ok_or_else(|| anyhow!("cannot determine niri shortcuts drop-in path"))?;
+        .ok_or_else(|| anyhow!("cannot determine {validator_bin} shortcuts drop-in path"))?;
     let kdl = compile_shortcuts_kdl(binds)?;
-    validate_candidate_shortcuts(&kdl, NiriBackend::config_path().as_deref())?;
+    validate_candidate_dropin_with(&kdl, SHORTCUTS_FILE, main_config, validator_bin)?;
     write_atomic_preserving_symlink(&path, kdl.as_bytes())?;
     Ok(path)
+}
+
+pub fn validate_and_write_shortcuts(binds: &[ManagedShortcutBind]) -> Result<PathBuf> {
+    validate_and_write_shortcuts_with(binds, NiriBackend::config_path().as_deref(), "niri")
 }
 
 /// Validates a candidate drop-in KDL file standalone and (when `config.kdl`
@@ -1078,12 +1246,67 @@ fn scan_config_recursive(
     }
 }
 
-/// Extracts `workspace "<name>" { open-on-output "<conn>" }` pins from `config.kdl`.
+/// Extracts `workspace "<name>" { open-on-output "<conn>" }` pins from `config.kdl`
+/// and any included KDL files (recursively, with cycle protection).
 pub fn parse_workspace_pins_file(path: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut pins: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut visited = std::collections::BTreeSet::new();
+    scan_workspace_pins_recursive(path, &mut visited, &mut pins);
+    pins
+}
+
+fn scan_workspace_pins_recursive(
+    path: &Path,
+    visited: &mut std::collections::BTreeSet<PathBuf>,
+    pins: &mut BTreeMap<String, Vec<String>>,
+) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return;
+    }
     let Ok(raw) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
+        return;
     };
-    parse_workspace_pins(&raw)
+    let cleaned = strip_block_comments(&raw);
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut depth: i32 = 0;
+    let mut cur_ws: Option<String> = None;
+
+    for line in cleaned.lines() {
+        let code = strip_line_comment(line).trim();
+        if code.is_empty() {
+            continue;
+        }
+        if depth == 0
+            && (code.starts_with("include ") || code.starts_with("include\""))
+            && let Some(inc) = first_quoted(code)
+        {
+            let target = expand_include_path(&inc, base_dir);
+            if target.is_file() {
+                scan_workspace_pins_recursive(&target, visited, pins);
+            }
+        } else if depth == 0
+            && code.starts_with("workspace ")
+            && let Some(name) = first_quoted(code)
+        {
+            cur_ws = Some(name);
+        }
+        if depth == 1
+            && let Some(ws) = cur_ws.as_ref()
+            && code.starts_with("open-on-output ")
+            && let Some(out) = first_quoted(code)
+        {
+            let list = pins.entry(out).or_default();
+            if !list.iter().any(|existing| existing == ws) {
+                list.push(ws.clone());
+            }
+        }
+        depth += brace_delta(code);
+        if depth <= 0 {
+            depth = 0;
+            cur_ws = None;
+        }
+    }
 }
 
 pub fn parse_workspace_pins(raw: &str) -> BTreeMap<String, Vec<String>> {
@@ -1763,5 +1986,143 @@ binds {{
         assert!(bad.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_workspace_pins_recursively_with_cycle_guard() {
+        let dir = std::env::temp_dir().join(format!("depot-niri-pins-rec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roadbed_dir = dir.join("roadbed");
+        let niri_dir = dir.join("niri");
+        std::fs::create_dir_all(&roadbed_dir).unwrap();
+        std::fs::create_dir_all(&niri_dir).unwrap();
+
+        let roadbed_cfg = roadbed_dir.join("config.kdl");
+        let niri_cfg = niri_dir.join("config.kdl");
+        let extra_cfg = niri_dir.join("workspaces.kdl");
+
+        std::fs::write(
+            &extra_cfg,
+            r#"
+workspace "3" {
+    open-on-output "DP-2"
+}
+include "../roadbed/config.kdl"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &niri_cfg,
+            r#"
+workspace "1" {
+    open-on-output "DP-3"
+}
+/* workspace "ignored" { open-on-output "DP-9" } */
+include "workspaces.kdl"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &roadbed_cfg,
+            r#"
+include "../niri/config.kdl"
+workspace "2" {
+    open-on-output "DP-2"
+}
+workspace "1" {
+    open-on-output "DP-3"
+}
+"#,
+        )
+        .unwrap();
+
+        let pins = parse_workspace_pins_file(&roadbed_cfg);
+        assert_eq!(pins.get("DP-3"), Some(&vec!["1".to_owned()]));
+        assert_eq!(
+            pins.get("DP-2"),
+            Some(&vec!["3".to_owned(), "2".to_owned()])
+        );
+        assert!(!pins.contains_key("DP-9"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parameterized_ipc_helpers_route_requests_and_label_errors() {
+        let mut queried = Vec::new();
+        let outs = query_outputs_with("roadbed", |req| {
+            queried.push(req.to_owned());
+            match req {
+                "Outputs" => Ok(r#"{"Ok":{"Outputs":{"DP-3":{"name":"DP-3","make":"Samsung","model":"G9","serial":" ","physical_size":[600,340],"modes":[{"width":2560,"height":1440,"refresh_rate":119998,"is_preferred":true}],"current_mode":0,"vrr_supported":true,"vrr_enabled":false,"logical":{"x":0,"y":0,"scale":1.0,"transform":"Normal"}},"HDMI-A-1":{"name":"HDMI-A-1","modes":[],"current_mode":null,"logical":null}}}}"#.into()),
+                "Workspaces" => Ok(r#"{"Ok":{"Workspaces":[{"output":"DP-3","is_focused":true}]}}"#.into()),
+                _ => Err(anyhow!("unexpected query {req}")),
+            }
+        })
+        .unwrap();
+        assert_eq!(queried, vec!["Outputs", "Workspaces"]);
+        assert_eq!(outs.len(), 2);
+        assert_eq!(outs[0].name, "DP-3");
+        assert!(outs[0].enabled);
+        assert!(outs[0].focused);
+        assert_eq!(outs[0].serial, None);
+        assert_eq!(outs[0].physical_mm, Some([600, 340]));
+        assert_eq!(outs[0].modes.len(), 1);
+        assert!(outs[0].modes[0].current);
+        assert_eq!(outs[1].name, "HDMI-A-1");
+        assert!(!outs[1].enabled);
+
+        let rules = vec![OutputRule {
+            connector: Some("DP-3".into()),
+            enabled: true,
+            mode: Some("2560x1440@119.998".into()),
+            vrr: VrrMode::OnDemand,
+            ..Default::default()
+        }];
+        let mut sent = Vec::new();
+        apply_outputs_transient_with(
+            &rules,
+            "roadbed",
+            || Ok(outs.clone()),
+            |req| {
+                sent.push(req.clone());
+                Ok(r#"{"Ok":{"OutputConfigChanged":"Applied"}}"#.into())
+            },
+        )
+        .unwrap();
+        assert!(sent.iter().any(|r| {
+            r.get("Output")
+                .and_then(|o| o.get("action"))
+                .and_then(|a| a.get("Vrr"))
+                .is_some()
+        }));
+
+        let err = apply_outputs_transient_with(
+            &rules,
+            "roadbed",
+            || Ok(outs.clone()),
+            |_| Err(anyhow!("socket down")),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("roadbed output IPC failed"), "{err}");
+
+        let mut reload_reqs = Vec::new();
+        reload_config_with("roadbed", |req| {
+            reload_reqs.push(req.clone());
+            Ok(r#"{"Ok":"Handled"}"#.into())
+        })
+        .unwrap();
+        assert_eq!(
+            reload_reqs,
+            vec![serde_json::json!({ "Action": { "LoadConfigFile": {} } })]
+        );
+
+        let reload_err = reload_config_with("roadbed", |_| Err(anyhow!("gone")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reload_err.contains("roadbed LoadConfigFile"),
+            "{reload_err}"
+        );
     }
 }

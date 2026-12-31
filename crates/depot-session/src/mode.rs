@@ -74,6 +74,7 @@ pub fn run_cli(args: &[String]) -> Result<i32> {
         "set-environment",
         &format!("LAMPROOM_SESSION_PROFILE={target}"),
     ]);
+    notify_roadbed_profile(&target);
 
     let out = ModeOutput {
         mode: target,
@@ -89,6 +90,25 @@ pub fn run_cli(args: &[String]) -> Result<i32> {
         );
     }
     Ok(0)
+}
+
+fn notify_roadbed_profile_with(
+    kind: Option<bar_anchor::Compositor>,
+    profile: &str,
+    send: impl FnOnce(&str) -> Result<String>,
+) {
+    if kind == Some(bar_anchor::Compositor::Roadbed) {
+        let _ = send(profile);
+    }
+}
+
+/// Best-effort notifies a running Roadbed compositor of the active session profile.
+pub fn notify_roadbed_profile(profile: &str) {
+    notify_roadbed_profile_with(
+        bar_anchor::compositor_kind(),
+        profile,
+        bar_anchor::roadbed::set_profile,
+    );
 }
 
 pub fn apply_layover_profile(hold: Option<&str>) -> String {
@@ -113,5 +133,68 @@ pub fn apply_layover_profile(hold: Option<&str>) -> String {
         (Some(d), Ok(s)) if s.success() => format!("held ({d})"),
         (None, Ok(s)) if s.success() => "released".into(),
         _ => "skipped".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notifies_roadbed_profile_only_under_roadbed_and_ignores_errors() {
+        let mut called = None;
+        notify_roadbed_profile_with(Some(bar_anchor::Compositor::Roadbed), "game", |p| {
+            called = Some(p.to_owned());
+            Ok(p.to_owned())
+        });
+        assert_eq!(called.as_deref(), Some("game"));
+
+        notify_roadbed_profile_with(Some(bar_anchor::Compositor::Roadbed), "desk", |_| {
+            bail!("roadbed busy")
+        });
+
+        let mut other_called = false;
+        notify_roadbed_profile_with(Some(bar_anchor::Compositor::Niri), "desk", |_| {
+            other_called = true;
+            Ok(String::new())
+        });
+        notify_roadbed_profile_with(None, "desk", |_| {
+            other_called = true;
+            Ok(String::new())
+        });
+        assert!(!other_called);
+    }
+
+    #[test]
+    fn set_profile_at_sends_roadbed_profile_request() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir =
+            std::env::temp_dir().join(format!("depot-roadbed-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("roadbed.wayland-1.1.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            stream
+                .write_all(br#"{"Ok":{"RoadbedProfile":"game"}}"#)
+                .unwrap();
+            stream.write_all(b"\n").unwrap();
+            line
+        });
+
+        let got = bar_anchor::roadbed::set_profile_at(&sock, "game").unwrap();
+        assert_eq!(got, "game");
+        let req: serde_json::Value = serde_json::from_str(&srv.join().unwrap()).unwrap();
+        assert_eq!(
+            req,
+            serde_json::json!({"RoadbedProfile":{"profile":"game"}})
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
