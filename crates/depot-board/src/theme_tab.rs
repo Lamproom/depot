@@ -331,7 +331,7 @@ impl ThemeTab {
                 let pct = scale.value().round().clamp(0.0, MAX_SCRIM_DARKNESS * 100.0);
                 t.darkness_val.set_text(&format!("{pct:.0}%"));
                 t.cfg.borrow_mut().scrim_darkness = Some(pct / 100.0);
-                t.schedule_scrim_flush(false);
+                t.schedule_scrim_flush(palette::compositor_owns_scrim());
             }
         });
         let w = Rc::downgrade(self);
@@ -505,6 +505,13 @@ impl ThemeTab {
             eprintln!("lamproom-board: apply theme failed: {e:#}");
             return;
         }
+        let cfg = self.cfg.borrow().clone();
+        if cfg.scrim_enabled()
+            && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none()
+            && palette::compositor_owns_scrim()
+        {
+            write_and_reload_scrim(&cfg);
+        }
         std::thread::spawn(|| {
             let status = depot_core::toolkits::sync_active(None);
             if status.starts_with("error") {
@@ -516,7 +523,6 @@ impl ThemeTab {
         } else {
             self.cancel_daypress();
         }
-        let cfg = self.cfg.borrow().clone();
         self.render_state(id, sync_wp, &cfg);
         (self.on_state_changed)();
     }

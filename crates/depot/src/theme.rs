@@ -87,6 +87,20 @@ pub fn run(args: &[String]) -> Result<i32> {
     prefs.record(target);
     let _ = prefs.save();
     let json_path = palette::write_active(target)?;
+    if cfg!(target_os = "linux")
+        && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none()
+        && palette::compositor_owns_scrim()
+    {
+        let cfg = bar_anchor::config::Config::load();
+        if cfg.scrim_enabled() {
+            if let Err(e) = depot_hw::niri::write_scrim_dropin(&cfg) {
+                eprintln!("lamproom: warning: failed to write {e:#}");
+            }
+            if let Err(e) = depot_hw::niri::reload_scrim_compositor() {
+                eprintln!("lamproom: warning: failed to reload compositor: {e:#}");
+            }
+        }
+    }
     let toolkits_status = depot_core::toolkits::sync_active(None);
 
     let gantry_status = if proc::gantry_socket_path().is_some_and(|p| proc::socket_alive(&p))

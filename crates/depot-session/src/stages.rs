@@ -549,7 +549,10 @@ fn run_managed_session(
     });
 
     let s0_theme_start = boot_start.elapsed().as_millis() as u64;
-    let theme_detail = env::presync_theme(env_map.get("XCURSOR_THEME").map(String::as_str));
+    let theme_detail = env::presync_theme(
+        env_map.get("XCURSOR_THEME").map(String::as_str),
+        kind.as_str(),
+    );
     let swept = util::sweep_stale_drawer_sockets();
     spans.push(StageSpan {
         stage: 0,

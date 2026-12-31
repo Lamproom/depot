@@ -109,17 +109,14 @@ pub fn unset_session_env() {
     unset_env_keys(&keys);
 }
 
-/// Ensures `theme.json` and `palette.css` exist and carries the theme to GTK,
-/// Qt and KDE apps before any of them starts.
-pub fn presync_theme(cursor: Option<&str>) -> String {
+/// Ensures `theme.json`, `palette.css`, and `niri-scrim.kdl` match the launching
+/// compositor and carries the theme to GTK, Qt and KDE apps before any of them starts.
+pub fn presync_theme(cursor: Option<&str>, compositor: &str) -> String {
     let active = palette::active_theme();
-    let json_ok = palette::theme_json_path().is_some_and(|p| p.exists());
-    let css_ok = palette::theme_css_path().is_some_and(|p| p.exists());
-    if !json_ok || !css_ok {
-        let _ = palette::write_active(active);
-    }
+    let caps = depot_hw::niri::ScrimCompositorCaps::for_session_compositor(compositor);
+    let _ = palette::write_active_with_scrim(active, caps.compositor_scrim);
     let cfg = bar_anchor::config::Config::load();
-    let _ = depot_hw::niri::write_scrim_dropin(&cfg);
+    let _ = depot_hw::niri::write_scrim_dropin_for(&cfg, active, caps);
     let synced = toolkits::sync_active(cursor);
     format!("{}, toolkits {synced}", active.as_str())
 }

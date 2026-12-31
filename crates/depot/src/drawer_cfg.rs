@@ -240,6 +240,8 @@ pub fn run_scrim(args: &[String]) -> Result<i32> {
     let mut cfg = Config::load();
     let changed = parsed.value.is_some() || parsed.darkness.is_some() || parsed.blur.is_some();
     let blur_changed = parsed.value.is_some() || parsed.blur.is_some();
+    let scrim_dropin_dirty =
+        blur_changed || (parsed.darkness.is_some() && bar_anchor::palette::compositor_owns_scrim());
     if let Some(raw) = &parsed.value {
         apply_scrim_action(&mut cfg, raw)?;
     }
@@ -251,7 +253,7 @@ pub fn run_scrim(args: &[String]) -> Result<i32> {
     }
     let path = if changed {
         let saved = cfg.apply()?;
-        if cfg!(target_os = "linux") && blur_changed {
+        if cfg!(target_os = "linux") && scrim_dropin_dirty {
             let isolated_cfg = std::env::var_os("BAR_ANCHOR_CONFIG").is_some_and(|v| !v.is_empty());
             let has_state_ov =
                 std::env::var_os("LAMPROOM_COMPOSITOR_STATE_DIR").is_some_and(|v| !v.is_empty());
