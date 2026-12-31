@@ -225,6 +225,7 @@ dependencies = [
  "anyhow",
  "bar-anchor",
  "depot-core",
+ "depot-hw",
  "libc",
  "serde",
  "serde_json",

@@ -31,7 +31,7 @@ Meta-CLI and Workbench control lamp for the [Lamproom](https://github.com/Lampro
 - `lamproom theme [<nord|gruvbox|catppuccin|tokyo-night|rose-pine|kanagawa|paper|latte|next|flip|daypress>] [--no-wallpaper] [--json]`: writes `$XDG_STATE_HOME/lamproom/{theme.json,palette.css}` atomically so GTK drawers and Gantry hot-reload without restarting, updates Daypress, and carries the theme to KDE, Qt and GTK apps (see [Other apps](#other-apps)).
 - `lamproom setup [--apply] [--app <id>]`: inspects and enables pending user systemd services and lists one-time interactive or root steps (including compositor `include` snippets and optional `lamproom-display.service`).
 - `lamproom scale [<default|comfort|large|next|0.8..1.6>] [--auto-width|--no-auto-width] [--json]`: prints or sets the text and layout size of every compact drawer at once.
-- `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims the screen behind it.
+- `lamproom scrim [<off|subtle|strong|next>] [--json]`: prints or sets how much an open drawer dims and blurs the screen behind it.
 - `lamproom session <start|stop|preflight|status|timeline|reload|mode|run|setup>`: delegates to `lamproom-session` (Linux) for orchestrated Wayland startup, slice/env hygiene, crash recovery, guarded teardown, rolling live reload of upgraded binaries, and boot timeline reporting.
 
 ## Other apps
@@ -69,12 +69,13 @@ panel_alpha = 1.0       # drawer opacity, from 0.5 to 1.0
 
 The theme is not a config key: `lamproom theme` writes it to `$XDG_STATE_HOME/lamproom/theme.json` and `palette.css`, and the theme drawer keeps its own choices (wallpaper sync, the last dark and light palettes) in `$XDG_STATE_HOME/lamproom/prefs.json`.
 
-Display profiles and input policy live in `~/.config/lamproom/hardware.toml` (`LAMPROOM_HARDWARE_CONFIG` overrides). Compiled compositor drop-ins live outside dotfiles under `$XDG_STATE_HOME/lamproom/compositor/` (`niri-displays.kdl`, `niri-input.kdl`), pulled in via optional includes:
+Display profiles and input policy live in `~/.config/lamproom/hardware.toml` (`LAMPROOM_HARDWARE_CONFIG` overrides). Compiled compositor drop-ins live outside dotfiles under `$XDG_STATE_HOME/lamproom/compositor/` (`niri-displays.kdl`, `niri-input.kdl`, `niri-shortcuts.kdl`, `niri-scrim.kdl`), pulled in via optional includes (place `niri-scrim.kdl` after any default drawer `layer-rule`):
 
 ```kdl
 include optional=true "~/.local/state/lamproom/compositor/niri-displays.kdl"
 include optional=true "~/.local/state/lamproom/compositor/niri-input.kdl"
 include optional=true "~/.local/state/lamproom/compositor/niri-shortcuts.kdl"
+include optional=true "~/.local/state/lamproom/compositor/niri-scrim.kdl"
 ```
 
 ## Hotplug watcher (optional)

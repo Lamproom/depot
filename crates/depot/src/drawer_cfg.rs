@@ -153,7 +153,21 @@ pub fn run_scrim(args: &[String]) -> Result<i32> {
     let mut cfg = Config::load();
     let path = if let Some(raw) = &parsed.value {
         cfg.scrim = resolve_scrim(cfg.scrim, raw)?;
-        Some(cfg.apply()?.display().to_string())
+        let saved = cfg.apply()?;
+        if cfg!(target_os = "linux") {
+            let isolated_cfg = std::env::var_os("BAR_ANCHOR_CONFIG").is_some_and(|v| !v.is_empty());
+            let has_state_ov =
+                std::env::var_os("LAMPROOM_COMPOSITOR_STATE_DIR").is_some_and(|v| !v.is_empty());
+            if (!isolated_cfg || has_state_ov)
+                && let Err(e) = depot_hw::niri::write_scrim_dropin(cfg.scrim)
+            {
+                eprintln!("lamproom: warning: failed to write {e:#}");
+            }
+            if !isolated_cfg && let Err(e) = depot_hw::niri::reload_scrim_compositor() {
+                eprintln!("lamproom: warning: failed to reload compositor: {e:#}");
+            }
+        }
+        Some(saved.display().to_string())
     } else {
         config::config_path().map(|p| p.display().to_string())
     };

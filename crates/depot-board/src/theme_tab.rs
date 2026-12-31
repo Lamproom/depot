@@ -333,20 +333,33 @@ impl ThemeTab {
     fn apply_scrim(self: &Rc<Self>, mode: ScrimMode) {
         let mut cfg = self.cfg.borrow().clone();
         cfg.scrim = mode;
-        self.apply_config(cfg);
+        if self.apply_config(cfg)
+            && !self.shooting.get()
+            && std::env::var_os("BAR_ANCHOR_STATE_DIR").is_none()
+        {
+            if let Err(e) = depot_hw::niri::write_scrim_dropin(mode) {
+                eprintln!("lamproom-board: write scrim drop-in failed: {e:#}");
+            }
+            std::thread::spawn(|| {
+                if let Err(e) = depot_hw::niri::reload_scrim_compositor() {
+                    eprintln!("lamproom-board: reload compositor failed: {e:#}");
+                }
+            });
+        }
     }
 
-    fn apply_config(self: &Rc<Self>, cfg: Config) {
+    fn apply_config(self: &Rc<Self>, cfg: Config) -> bool {
         if !self.shooting.get()
             && let Err(e) = cfg.apply()
         {
             eprintln!("lamproom-board: apply drawer config failed: {e:#}");
-            return;
+            return false;
         }
         *self.cfg.borrow_mut() = cfg.clone();
         let active = palette::active_theme();
         let wp = self.prefs.borrow().wallpaper_sync;
         self.render_state(active, wp, &cfg);
+        true
     }
 
     fn apply_theme(self: &Rc<Self>, id: ThemeId) {
