@@ -39,8 +39,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "bar-anchor"
-version = "0.17.3"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.17.3#6617ad6b58116128c18fa7f5bed5a7c44cd45fa4"
+version = "0.18.1"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.18.1#ef6096511b2bf436dced52c3d7ab28cb6e76ef1d"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -132,7 +132,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "depot"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "depot-board"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "depot-core"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "depot-hw"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "depot-polkit"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "depot-portal"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "depot-session"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "anyhow",
  "bar-anchor",

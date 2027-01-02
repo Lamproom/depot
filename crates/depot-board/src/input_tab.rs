@@ -91,6 +91,7 @@ impl InputTab {
 
         let status_strip = label("Checking compositor input include...", &["status-strip"]);
         status_strip.set_wrap(true);
+        status_strip.set_max_width_chars(1);
 
         let cols = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         cols.set_homogeneous(true);
@@ -122,6 +123,7 @@ impl InputTab {
         let options_entry = gtk::Entry::new();
         options_entry.add_css_class("compact-entry");
         options_entry.set_placeholder_text(Some("ctrl:nocaps"));
+        options_entry.set_width_chars(10);
         opt_col.append(&opt_lbl);
         opt_col.append(&options_entry);
         xkb_row.append(&layout_col);
@@ -167,6 +169,7 @@ impl InputTab {
         let repeat_entry = gtk::Entry::new();
         repeat_entry.add_css_class("compact-entry");
         repeat_entry.set_placeholder_text(Some("Hold a key here to measure repeat..."));
+        repeat_entry.set_width_chars(10);
         let cadence_area = gtk::DrawingArea::new();
         cadence_area.set_content_height(28);
         cadence_area.add_css_class("cadence-frame");
@@ -184,6 +187,7 @@ impl InputTab {
         let ptr_head = gtk::Box::new(gtk::Orientation::Vertical, 2);
         ptr_head.append(&label("POINTER & FOCUS", &["section"]));
         let ptr_sub = label("libinput curves & compositor focus policy", &["tile-sub"]);
+        ptr_sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
         ptr_head.append(&ptr_sub);
         ptr.append(&ptr_head);
 

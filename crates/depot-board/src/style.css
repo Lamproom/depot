@@ -107,7 +107,7 @@
   background: transparent;
   border: 1px solid transparent;
   border-radius: 5px;
-  padding: 3px 7px;
+  padding: 3px 5px;
   font-size: 0.82em;
   color: @ba_dim;
   transition: background-color 140ms, border-color 140ms, color 140ms;
@@ -265,7 +265,7 @@ window.drawer spinbutton {
   color: @ba_bright;
 }
 window.drawer spinbutton text {
-  min-width: 48px;
+  min-width: 32px;
 }
 
 /* Compact sliders (repeat delay/rate, accel speed) */

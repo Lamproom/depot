@@ -33,19 +33,15 @@ pub fn scroll_body(content: &gtk::Box, max_height: i32) -> (gtk::Overlay, gtk::S
 /// `Return`/`KP_Enter` handlers never steal activation from focused buttons,
 /// switches, checkboxes, dropdowns, or editable entries.
 pub fn focus_in_activatable(window: &gtk::Window) -> bool {
+    if bar_anchor::keys::activatable_focused(window) {
+        return true;
+    }
     let Some(focus) = gtk::prelude::GtkWindowExt::focus(window) else {
         return false;
     };
     let mut cur = Some(focus);
     while let Some(w) = cur {
-        if w.is::<gtk::Button>()
-            || w.is::<gtk::Switch>()
-            || w.is::<gtk::CheckButton>()
-            || w.is::<gtk::ToggleButton>()
-            || w.is::<gtk::DropDown>()
-            || w.is::<gtk::Editable>()
-            || w.is::<gtk::Text>()
-        {
+        if w.is::<gtk::Editable>() || w.is::<gtk::Text>() {
             return true;
         }
         cur = w.parent();

@@ -2,7 +2,6 @@
 
 use crate::displays_tab::DisplaysTab;
 use crate::input_tab::InputTab;
-use crate::kit;
 use crate::portals_tab::{PortalsSubView, PortalsTab};
 use crate::suite_tab::SuiteTab;
 use crate::theme_tab::ThemeTab;
@@ -221,6 +220,8 @@ fn draw_sliders_icon(cr: &cairo::Context, w: f64, h: f64, tone: Status) {
 
 pub struct Board {
     drawer: Rc<Drawer>,
+    #[cfg(test)]
+    panel: gtk::Box,
     header: Header,
     icon_area: gtk::DrawingArea,
     icon_tone: Rc<Cell<Status>>,
@@ -266,8 +267,9 @@ impl Board {
                 (Tab::Portals, "Portals"),
                 (Tab::Suite, "Suite"),
             ],
-            false,
+            true,
         );
+        tabs.set_compact(true);
 
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::None);
@@ -352,6 +354,8 @@ impl Board {
 
         let board = Rc::new(Self {
             drawer,
+            #[cfg(test)]
+            panel,
             header,
             icon_area,
             icon_tone,
@@ -463,9 +467,7 @@ impl Board {
             return glib::Propagation::Stop;
         }
 
-        if matches!(press.key, gdk::Key::Return | gdk::Key::KP_Enter)
-            && kit::focus_in_activatable(self.drawer.window().upcast_ref())
-        {
+        if press.yields_enter(self.drawer.window()) {
             return glib::Propagation::Proceed;
         }
 
@@ -726,5 +728,98 @@ mod tests {
             Some(Tab::Portals),
             Some(PortalsSubView::Defaults),
         ));
+    }
+
+    #[test]
+    fn stylesheet_has_no_hex_colors() {
+        assert_eq!(
+            bar_anchor::kit::has_hex_color(include_str!("style.css")),
+            None,
+            "style.css must use only @ba_* tokens"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated display (xvfb-run / broadway)"]
+    fn drawer_audit_fits_width_and_font_floor() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        let _ = app.register(None::<&gtk::gio::Cancellable>);
+        let ctx = glib::MainContext::default();
+        let pump = |ms: u64| {
+            let done = Rc::new(Cell::new(false));
+            let d = done.clone();
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || d.set(true));
+            while !done.get() {
+                ctx.iteration(true);
+            }
+        };
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        for (scale_name, scale, is_large) in [
+            ("default", bar_anchor::config::Scale::Default, false),
+            ("large", bar_anchor::config::Scale::Large, true),
+        ] {
+            let bcfg = bar_anchor::config::Config {
+                scale,
+                ..bar_anchor::config::Config::default()
+            };
+            let prov = gtk::CssProvider::new();
+            if is_large {
+                prov.load_from_string(&bar_anchor::look::base_css_for(&bcfg));
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &prov,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 5,
+                );
+            }
+            let b = Board::new(&app, true, Tab::Theme, None);
+            if is_large {
+                b.drawer.window().add_css_class("scale-large");
+            }
+            b.drawer.window().present();
+            let floor = bar_anchor::kit::DEFAULT_FONT_FLOOR_PX * scale.factor();
+            for tab in [
+                Tab::Theme,
+                Tab::Displays,
+                Tab::Input,
+                Tab::Portals,
+                Tab::Suite,
+            ] {
+                b.select_tab(tab);
+                pump(40);
+                let cap = bcfg.effective_width(tab.base_width()).round() as i32;
+                let ctx_name = format!("{scale_name}/{}", tab.as_str());
+                let (pw, _, _, _) = b.panel.measure(gtk::Orientation::Horizontal, -1);
+                if pw > cap {
+                    eprintln!("{ctx_name} panel min_w={pw} > cap={cap}");
+                    let mut ch = b.panel.first_child();
+                    while let Some(c) = ch {
+                        let (mw, _, _, _) = c.measure(gtk::Orientation::Horizontal, -1);
+                        eprintln!("  panel child {} min_w={mw}", c.css_name());
+                        ch = c.next_sibling();
+                    }
+                    if let Some(active) = b.stack.visible_child() {
+                        let (aw, _, _, _) = active.measure(gtk::Orientation::Horizontal, -1);
+                        eprintln!("  stack active {} min_w={aw}", active.css_name());
+                        let mut sch = active.first_child();
+                        while let Some(sc) = sch {
+                            let (smw, _, _, _) = sc.measure(gtk::Orientation::Horizontal, -1);
+                            eprintln!("    active child {} min_w={smw}", sc.css_name());
+                            sch = sc.next_sibling();
+                        }
+                    }
+                }
+                bar_anchor::kit::assert_width_fit(&b.panel, cap, &ctx_name);
+                bar_anchor::kit::assert_font_floor(&b.panel, floor, &ctx_name);
+            }
+            b.drawer.window().destroy();
+            if is_large {
+                gtk::style_context_remove_provider_for_display(&display, &prov);
+            }
+        }
     }
 }

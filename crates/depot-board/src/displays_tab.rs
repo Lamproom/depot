@@ -231,6 +231,7 @@ impl DisplaysTab {
         let status_strip = label("", &["status-strip"]);
         status_strip.set_visible(false);
         status_strip.set_wrap(true);
+        status_strip.set_max_width_chars(1);
 
         // Canvas placeholder wired after Rc creation
         let weak_slot: Rc<RefCell<Option<std::rc::Weak<DisplaysTab>>>> =
@@ -276,7 +277,7 @@ impl DisplaysTab {
         let grid = gtk::Grid::new();
         grid.set_column_spacing(12);
         grid.set_row_spacing(7);
-        grid.set_column_homogeneous(true);
+        grid.set_column_homogeneous(false);
 
         // Row 0 left: Mode + Refresh dropdown
         let mode_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -330,9 +331,11 @@ impl DisplaysTab {
         pos_lbl.set_valign(gtk::Align::Center);
         let x_lbl = label("X", &["dim"]);
         let pos_x = gtk::SpinButton::with_range(-16384.0, 16384.0, 16.0);
+        pos_x.set_width_chars(5);
         pos_x.set_hexpand(true);
         let y_lbl = label("Y", &["dim"]);
         let pos_y = gtk::SpinButton::with_range(-16384.0, 16384.0, 16.0);
+        pos_y.set_width_chars(5);
         pos_y.set_hexpand(true);
         pos_row.append(&pos_lbl);
         pos_row.append(&x_lbl);
